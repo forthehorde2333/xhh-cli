@@ -1,0 +1,35 @@
+{
+  "status": "ok",
+  "msg": "",
+  "result": {
+    "items": [
+      {
+        "type": "link",
+        "info": {
+          "linkid": 198769120,
+          "title": "72块钱的<em>法环</em>",
+          "description": "艾尔登法环史低",
+          "userid": 83288060,
+          "user": {
+            "username": "哈哈恒0101",
+            "avatar": "https://example.com/a.jpg"
+          },
+          "comment_num": 99,
+          "link_award_num": 121,
+          "down": 15,
+          "create_at": 1796619524,
+          "share_url": "https://api.xiaoheihe.cn/bbs/app/link/tree?link_id=198769120",
+          "imgs": [
+            "https://example.com/1.jpg"
+          ],
+          "hashtags": [
+            "艾尔登法环",
+            "steam"
+          ]
+        }
+      }
+    ],
+    "sort_filter_list": [],
+    "time_range_list": []
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "status": "ok",
+  "msg": "",
+  "result": {
+    "link": {
+      "linkid": 198769120,
+      "title": "72块钱的法环",
+      "description": "desc",
+      "text": "text",
+      "user": {
+        "username": "哈哈恒0101"
+      },
+      "create_at": 1796619524
+    },
+    "total_floor_num": 2,
+    "total_page": 1,
+    "comments": [
+      {
+        "id": 1,
+        "content": "第一条评论",
+        "create_at": 1796619600,
+        "user": {
+          "username": "用户A"
+        },
+        "sub_comments": []
+      },
+      {
+        "id": 2,
+        "content": "第二条评论",
+        "create_at": 1796619700,
+        "user": {
+          "username": "用户B"
+        },
+        "sub_comments": [
+          {
+            "id": 3,
+            "content": "楼中楼",
+            "create_at": 1796619800,
+            "user": {
+              "username": "用户C"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "status": "ok",
+  "msg": "",
+  "result": {
+    "items": [
+      {
+        "type": "game",
+        "info": {
+          "game_list": [
+            {
+              "steam_appid": 1245620,
+              "name": "艾尔登法环",
+              "image": "https://example.com/g.jpg",
+              "price": "¥ 298",
+              "platforms": [
+                "PC"
+              ],
+              "is_free": false
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
