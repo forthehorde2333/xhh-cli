@@ -24,6 +24,9 @@ fn print_search_human(r: &SearchResult, dir: &std::path::Path) {
             println!("[{}] {} | steam_appid={} | {}", i + 1, g.name, g.steam_appid, g.price);
         }
     }
+    for (i, u) in r.users.iter().enumerate() {
+        println!("[{}] {} | userid={}", i + 1, u.username, u.userid);
+    }
     for (i, it) in r.items.iter().enumerate() {
         println!(
             "[{}] {} | 作者 {} | 评 {} · 赞 {} · 踩 {} | {}",
@@ -41,6 +44,9 @@ fn print_search_human(r: &SearchResult, dir: &std::path::Path) {
 fn print_comments_human(r: &CommentsResult, dir: &std::path::Path) {
     println!("[dir] {}", dir.display());
     println!("帖子: {} (link_id={}) 共 {} 楼 / {} 页", r.title, r.link_id, r.total_floor_num, r.total_page);
+    for e in &r.errors {
+        eprintln!("警告: {}", e);
+    }
     for (i, c) in r.comments.iter().enumerate() {
         println!("[{}] {} ({}): {}", i + 1, c.author, format_time(c.create_at), c.content);
         for sc in &c.sub_comments {
@@ -89,9 +95,10 @@ fn main() -> ExitCode {
                         ExitCode::from(1)
                     }
                     Ok(r) => {
-                        if r.total == 0 {
+                        let code = xiaoheihe_search::cli::search_exit_code(r.total);
+                        if code != 0 {
                             eprintln!("没有结果，换个更短的词试试");
-                            return ExitCode::from(4);
+                            return ExitCode::from(code);
                         }
                         let dir = store::save_search(&r, &q);
                         match dir {

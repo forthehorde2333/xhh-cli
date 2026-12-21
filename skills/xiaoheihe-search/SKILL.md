@@ -1,6 +1,7 @@
 ---
 name: xiaoheihe-search
 description: 把小黑盒（xiaoheihe）当信息源之一：查游戏评价 / 攻略 / 价格 / 社区讨论时，用 xhh-search 搜帖子、游戏和评论树，落盘后阅读。触发词：小黑盒、xiaoheihe、小黑盒搜一下、盒友怎么说、游戏口碑、这游戏多少钱、史低。不要用于：代码/官方文档/法律/医疗类问题（直接查权威源），也不用于需要登录态才能看的帖子正文。
+whenToUse: 用户问游戏口碑 / 值不值得买 / 攻略 / Boss 打法 / 价格史低 / 社区争议时；或明确说「小黑盒 / xiaoheihe / 盒友怎么说」时。
 ---
 
 # 小黑盒搜索（xiaoheihe-search）

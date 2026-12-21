@@ -74,8 +74,8 @@ $XHH_HOME/comments-<link_id>-<YYYYMMDD-HHMMSS>/
   comments.json  # 评论树（含楼中楼）
 ```
 
-`results.json` 顶层字段：`query`、`type`、`total`、`items`（帖子）、`games`（游戏）。
-`comments.json` 顶层字段：`link_id`、`title`、`total_floor_num`、`total_page`、`comments`（每项含 `sub_comments`）。
+`results.json` 顶层字段：`query`、`type`、`total`、`items`（帖子）、`games`（游戏）、`users`（用户）。`total` 是本次响应解析出的条数（接口不返回全局总数，分页请用 `--offset`）。
+`comments.json` 顶层字段：`link_id`、`title`、`total_floor_num`、`total_page`、`comments`（每项含 `sub_comments`）、`errors`（无法解析的评论项，不影响其余项）。
 
 ## 已知边界
 
@@ -84,7 +84,7 @@ $XHH_HOME/comments-<link_id>-<YYYYMMDD-HHMMSS>/
 - **视频不覆盖**：只处理图文帖和评论，不解析视频内容。
 - **搜索无结果**：接口可能对无意义词返回模糊匹配结果，此时按有结果处理；真正 0 条时退出码为 4。
 - **字段容错**：接口返回的 `hashtags` 可能是字符串数组或对象数组，`price` 可能是字符串或对象，解析层都做了兼容。
-- **User 类型**：`--type user` 目前能请求但未建模输出（返回空结果）。
+- **User 类型**：`--type user` 返回用户列表（`users[]`：userid / username / avatar）。
 
 ## 与 xhs-search 的关系
 

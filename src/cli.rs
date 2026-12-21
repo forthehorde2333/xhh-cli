@@ -28,6 +28,11 @@ pub enum Command {
     Help,
 }
 
+/// Exit code for a completed search: 4 when there are zero results, otherwise 0.
+pub fn search_exit_code(total: usize) -> u8 {
+    if total == 0 { 4 } else { 0 }
+}
+
 pub const USAGE: &str = "用法:\n  xhh-search search <关键词> [--type link|game|user|general] [--limit N] [--offset N] [--sort S] [--json]\n  xhh-search comments <link_id> [--page N] [--limit N] [--sort hot|new] [--json]\n  xhh-search check\n  xhh-search --selftest\n";
 
 fn err(msg: &str) -> ArgError {
@@ -55,7 +60,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
             let mut search_type = "link".to_string();
             let mut limit: u32 = 20;
             let mut offset: u32 = 0;
-            let mut sort_filter = "sort_filter".to_string();
+            let mut sort_filter = String::new();
             let mut json = false;
             let mut i = 1;
             while i < args.len() {

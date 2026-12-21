@@ -31,7 +31,7 @@ fn search_defaults() {
             assert_eq!(search_type, "link");
             assert_eq!(limit, 20);
             assert_eq!(offset, 0);
-            assert_eq!(sort_filter, "sort_filter");
+            assert_eq!(sort_filter, "");
             assert!(!json);
         }
         other => panic!("unexpected {:?}", other),

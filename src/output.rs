@@ -29,12 +29,21 @@ pub struct Game {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct User {
+    pub userid: i64,
+    pub username: String,
+    pub avatar: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchResult {
     pub query: String,
     pub r#type: String,
     pub total: usize,
     pub items: Vec<Item>,
     pub games: Vec<Game>,
+    #[serde(default)]
+    pub users: Vec<User>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,6 +62,8 @@ pub struct CommentsResult {
     pub total_floor_num: i64,
     pub total_page: i64,
     pub comments: Vec<Comment>,
+    #[serde(default)]
+    pub errors: Vec<String>,
 }
 
 pub fn clean_title(s: &str) -> String {
@@ -165,12 +176,30 @@ fn parse_game(info: &Value) -> Option<Game> {
     })
 }
 
+fn parse_user(info: &Value) -> Option<User> {
+    let username = as_str(info.get("username").unwrap_or(&Value::Null));
+    let userid = as_i64(info.get("userid").unwrap_or(&Value::Null));
+    if username.is_empty() && userid == 0 {
+        return None;
+    }
+    let avatar = {
+        let a = as_str(info.get("avatar").unwrap_or(&Value::Null));
+        if a.is_empty() { as_str(info.get("avartar").unwrap_or(&Value::Null)) } else { a }
+    };
+    Some(User { userid, username, avatar })
+}
+
 pub fn parse_search_response(json: &str, search_type: &str) -> Result<SearchResult, String> {
     let root: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    check_status(&root)?;
+    parse_search_value(&root, search_type)
+}
+
+pub fn parse_search_value(root: &Value, search_type: &str) -> Result<SearchResult, String> {
+    check_status(root)?;
     let result = root.get("result").cloned().unwrap_or(Value::Null);
     let mut items = Vec::new();
     let mut games = Vec::new();
+    let mut users = Vec::new();
     if let Some(arr) = result.get("items").and_then(|v| v.as_array()) {
         for it in arr {
             let info = it.get("info").unwrap_or(&Value::Null);
@@ -194,18 +223,25 @@ pub fn parse_search_response(json: &str, search_type: &str) -> Result<SearchResu
                         items.push(parse_link_item(info));
                     }
                 }
-                "user" => {}
+                "user" => {
+                    if item_type == "user" || info.get("userid").is_some() {
+                        if let Some(u) = parse_user(info) {
+                            users.push(u);
+                        }
+                    }
+                }
                 _ => {}
             }
         }
     }
-    let total = items.len() + games.len();
+    let total = items.len() + games.len() + users.len();
     Ok(SearchResult {
         query: String::new(),
         r#type: search_type.to_string(),
         total,
         items,
         games,
+        users,
     })
 }
 
@@ -242,18 +278,29 @@ fn parse_comment_group(v: &Value) -> Option<Comment> {
 
 pub fn parse_comments_response(json: &str) -> Result<CommentsResult, String> {
     let root: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    check_status(&root)?;
+    parse_comments_value(&root)
+}
+
+pub fn parse_comments_value(root: &Value) -> Result<CommentsResult, String> {
+    check_status(root)?;
     let result = root.get("result").cloned().unwrap_or(Value::Null);
     let link = result.get("link").cloned().unwrap_or(Value::Null);
+    let mut comments = Vec::new();
+    let mut errors = Vec::new();
+    if let Some(arr) = result.get("comments").and_then(|v| v.as_array()) {
+        for (i, v) in arr.iter().enumerate() {
+            match parse_comment_group(v) {
+                Some(c) => comments.push(c),
+                None => errors.push(format!("comments[{}]: 无法解析的评论项", i)),
+            }
+        }
+    }
     Ok(CommentsResult {
         link_id: as_i64(link.get("linkid").unwrap_or(&Value::Null)),
         title: clean_title(&as_str(link.get("title").unwrap_or(&Value::Null))),
         total_floor_num: as_i64(result.get("total_floor_num").unwrap_or(&Value::Null)),
         total_page: as_i64(result.get("total_page").unwrap_or(&Value::Null)),
-        comments: result
-            .get("comments")
-            .and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(parse_comment_group).collect())
-            .unwrap_or_default(),
+        comments,
+        errors,
     })
 }

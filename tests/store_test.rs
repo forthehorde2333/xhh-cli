@@ -1,0 +1,79 @@
+use std::path::PathBuf;
+
+use xiaoheihe_search::cli::search_exit_code;
+use xiaoheihe_search::output::{parse_comments_response, parse_search_response, CommentsResult, SearchResult};
+use xiaoheihe_search::store::{save_comments_in, save_search_in};
+
+fn fixture(name: &str) -> String {
+    std::fs::read_to_string(format!("{}/tests/fixtures/{}", env!("CARGO_MANIFEST_DIR"), name)).unwrap()
+}
+
+fn tmp_home(tag: &str) -> PathBuf {
+    let p = std::env::temp_dir().join(format!("xhh-store-test-{}-{}", tag, std::process::id()));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+#[test]
+fn save_search_writes_results_and_list() {
+    let home = tmp_home("search");
+    let r = parse_search_response(&fixture("search_link.json"), "link").unwrap();
+    let dir = save_search_in(&home, &r, "艾尔登法环").unwrap();
+    assert!(dir.exists());
+    let results = std::fs::read_to_string(dir.join("results.json")).unwrap();
+    let list = std::fs::read_to_string(dir.join("list.md")).unwrap();
+    assert!(results.contains("72块钱的法环"));
+    assert!(list.contains("72块钱的法环"));
+    assert!(dir.file_name().unwrap().to_string_lossy().starts_with("link-艾尔登法环-"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn save_comments_writes_comments_json() {
+    let home = tmp_home("comments");
+    let r = parse_comments_response(&fixture("comments.json")).unwrap();
+    let dir = save_comments_in(&home, &r).unwrap();
+    assert!(dir.exists());
+    let json = std::fs::read_to_string(dir.join("comments.json")).unwrap();
+    assert!(json.contains("楼中楼"));
+    assert!(dir.file_name().unwrap().to_string_lossy().starts_with("comments-198769120-"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn search_exit_code_is_4_only_on_zero_results() {
+    assert_eq!(search_exit_code(0), 4);
+    assert_eq!(search_exit_code(1), 0);
+}
+
+#[test]
+fn parse_user_search() {
+    let r = parse_search_response(&fixture("real_search_user.json"), "user").unwrap();
+    assert_eq!(r.total, 2);
+    assert_eq!(r.users[0].username, "艾登");
+    assert_eq!(r.users[0].userid, 12672017);
+    assert_eq!(r.users[0].avatar, "https://example.com/a1.jpg");
+    assert_eq!(r.users[1].username, "老头环怎么你了");
+}
+
+#[test]
+fn comments_errors_collect_bad_entries() {
+    let bad = r#"{"status":"ok","msg":"","result":{"link":{"linkid":1,"title":"t"},"total_floor_num":0,"total_page":1,"comments":[{"comment":[{"commentid":1,"text":"ok","user":{"username":"a"}}]},{"bogus":true}]}}"#;
+    let r = parse_comments_response(bad).unwrap();
+    assert_eq!(r.comments.len(), 1);
+    assert_eq!(r.comments[0].content, "ok");
+    assert_eq!(r.errors.len(), 1);
+    assert!(r.errors[0].contains("comments[1]"));
+}
+
+#[test]
+fn search_result_serializes_users_and_comments_errors() {
+    let r = parse_search_response(&fixture("real_search_user.json"), "user").unwrap();
+    let s = serde_json::to_string(&r).unwrap();
+    assert!(s.contains("\"users\""));
+    let c: CommentsResult = CommentsResult { link_id: 1, title: "t".into(), total_floor_num: 0, total_page: 1, comments: vec![], errors: vec!["e".into()] };
+    let cs = serde_json::to_string(&c).unwrap();
+    assert!(cs.contains("\"errors\""));
+    let _: SearchResult = r;
+}
