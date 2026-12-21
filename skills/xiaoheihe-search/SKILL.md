@@ -58,7 +58,7 @@ xhh-search check
 - `/bbs/web/link/detail` 返回「请使用 APP 查看」，只能取搜索结果里的标题/摘要/作者/图片。
 - 视频帖不解析视频内容。
 - 搜索无结果时退出码 4；参数错误退出码 2；网络/接口错误退出码 1。
-- `--type user` 目前能请求但未建模输出。
+- `--type user` 返回用户列表（`users[]`：userid / username / avatar）。
 
 ## 验证三件
 

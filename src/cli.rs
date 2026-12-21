@@ -78,6 +78,9 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
                     "--sort" => {
                         i += 1;
                         let v = args.get(i).ok_or_else(|| err("--sort 缺少参数值"))?;
+                        if !matches!(v.as_str(), "sort_filter" | "time_range") {
+                            return Err(err(&format!("--sort 只能是 sort_filter|time_range，收到 {}", v)));
+                        }
                         sort_filter = v.clone();
                     }
                     "--json" => json = true,

@@ -18,6 +18,21 @@ fn search_bad_type_is_param_error() {
 }
 
 #[test]
+fn search_bad_sort_is_param_error() {
+    let e = parse_args(&args(&["search", "q", "--sort", "bogus"])).unwrap_err();
+    assert_eq!(e.code, 2);
+    assert!(e.message.contains("--sort"));
+}
+
+#[test]
+fn search_valid_sort_accepted() {
+    match parse_args(&args(&["search", "q", "--sort", "time_range"])).unwrap() {
+        Command::Search { sort_filter, .. } => assert_eq!(sort_filter, "time_range"),
+        other => panic!("unexpected {:?}", other),
+    }
+}
+
+#[test]
 fn search_bad_limit_is_param_error() {
     let e = parse_args(&args(&["search", "q", "--limit", "abc"])).unwrap_err();
     assert_eq!(e.code, 2);
