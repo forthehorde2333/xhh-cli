@@ -25,7 +25,7 @@ fn print_search_human(r: &SearchResult, dir: &std::path::Path) {
         }
     }
     for (i, u) in r.users.iter().enumerate() {
-        println!("[{}] {} | userid={}", i + 1, u.username, u.userid);
+        println!("[{}] {} | userid={} | 粉丝 {}", i + 1, u.username, u.userid, u.follower_count);
     }
     for (i, it) in r.items.iter().enumerate() {
         println!(
@@ -72,7 +72,13 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Command::Selftest => {
-                let ok = xiaoheihe_search::sign::generate_code("/bbs/app/api/general/search/v1", 1700000000, "ABC123") == "MPH4F94";
+                use xiaoheihe_search::sign::generate_code;
+                let vectors = [
+                    ("/bbs/app/api/general/search/v1", 1700000000u64, "ABC123", "MPH4F94"),
+                    ("/bbs/app/api/general/search/v1", 1700000000u64, "0123456789ABCDEF0123456789ABCDEF", "1GGFA18"),
+                    ("/bbs/app/link/tree", 1700000000u64, "ABC123", "24TKK82"),
+                ];
+                let ok = vectors.iter().all(|(ep, ts, nonce, want)| generate_code(ep, *ts, nonce) == *want);
                 if ok {
                     println!("[xhh-search] selftest OK");
                     ExitCode::SUCCESS
@@ -87,9 +93,9 @@ fn main() -> ExitCode {
                 println!("XHH_HOME = {}", home.display());
                 ExitCode::SUCCESS
             }
-            Command::Search { q, search_type, limit, offset, sort_filter, json } => {
+            Command::Search { q, search_type, limit, offset, sort_filter, time_range, json } => {
                 let client = Client::new();
-                match api::search(&client, &q, &search_type, limit, offset, &sort_filter).await {
+                match api::search(&client, &q, &search_type, limit, offset, &sort_filter, &time_range).await {
                     Err(e) => {
                         eprintln!("接口/网络错误: {}", e);
                         ExitCode::from(1)

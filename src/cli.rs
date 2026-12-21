@@ -14,6 +14,7 @@ pub enum Command {
         limit: u32,
         offset: u32,
         sort_filter: String,
+        time_range: String,
         json: bool,
     },
     Comments {
@@ -33,7 +34,7 @@ pub fn search_exit_code(total: usize) -> u8 {
     if total == 0 { 4 } else { 0 }
 }
 
-pub const USAGE: &str = "用法:\n  xhh-search search <关键词> [--type link|game|user|general] [--limit N] [--offset N] [--sort S] [--json]\n  xhh-search comments <link_id> [--page N] [--limit N] [--sort hot|new] [--json]\n  xhh-search check\n  xhh-search --selftest\n";
+pub const USAGE: &str = "用法:\n  xhh-search search <关键词> [--type link|game|user|general] [--limit N] [--offset N] [--sort-filter S] [--time-range S] [--json]\n  xhh-search comments <link_id> [--page N] [--limit N] [--sort hot|new] [--json]\n  xhh-search check\n  xhh-search --selftest\n";
 
 fn err(msg: &str) -> ArgError {
     ArgError { code: 2, message: msg.to_string() }
@@ -61,6 +62,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
             let mut limit: u32 = 20;
             let mut offset: u32 = 0;
             let mut sort_filter = String::new();
+            let mut time_range = String::new();
             let mut json = false;
             let mut i = 1;
             while i < args.len() {
@@ -75,13 +77,15 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
                     }
                     "--limit" => { i += 1; limit = parse_u32("--limit", args.get(i))?; }
                     "--offset" => { i += 1; offset = parse_u32("--offset", args.get(i))?; }
-                    "--sort" => {
+                    "--sort-filter" => {
                         i += 1;
-                        let v = args.get(i).ok_or_else(|| err("--sort 缺少参数值"))?;
-                        if !matches!(v.as_str(), "sort_filter" | "time_range") {
-                            return Err(err(&format!("--sort 只能是 sort_filter|time_range，收到 {}", v)));
-                        }
+                        let v = args.get(i).ok_or_else(|| err("--sort-filter 缺少参数值"))?;
                         sort_filter = v.clone();
+                    }
+                    "--time-range" => {
+                        i += 1;
+                        let v = args.get(i).ok_or_else(|| err("--time-range 缺少参数值"))?;
+                        time_range = v.clone();
                     }
                     "--json" => json = true,
                     other if other.starts_with("--") => return Err(err(&format!("未知参数 {}", other))),
@@ -93,7 +97,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
                 i += 1;
             }
             let q = q.ok_or_else(|| err(&format!("search 需要 <关键词>\n\n{}", USAGE)))?;
-            Ok(Command::Search { q, search_type, limit, offset, sort_filter, json })
+            Ok(Command::Search { q, search_type, limit, offset, sort_filter, time_range, json })
         }
         "comments" => {
             let mut link_id: Option<String> = None;

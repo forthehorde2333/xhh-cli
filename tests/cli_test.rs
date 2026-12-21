@@ -18,18 +18,21 @@ fn search_bad_type_is_param_error() {
 }
 
 #[test]
-fn search_bad_sort_is_param_error() {
-    let e = parse_args(&args(&["search", "q", "--sort", "bogus"])).unwrap_err();
-    assert_eq!(e.code, 2);
-    assert!(e.message.contains("--sort"));
+fn search_sort_filter_and_time_range_flags() {
+    match parse_args(&args(&["search", "q", "--sort-filter", "hot", "--time-range", "week"])).unwrap() {
+        Command::Search { sort_filter, time_range, .. } => {
+            assert_eq!(sort_filter, "hot");
+            assert_eq!(time_range, "week");
+        }
+        other => panic!("unexpected {:?}", other),
+    }
 }
 
 #[test]
-fn search_valid_sort_accepted() {
-    match parse_args(&args(&["search", "q", "--sort", "time_range"])).unwrap() {
-        Command::Search { sort_filter, .. } => assert_eq!(sort_filter, "time_range"),
-        other => panic!("unexpected {:?}", other),
-    }
+fn search_sort_filter_missing_value_is_param_error() {
+    let e = parse_args(&args(&["search", "q", "--sort-filter"])).unwrap_err();
+    assert_eq!(e.code, 2);
+    assert!(e.message.contains("--sort-filter"));
 }
 
 #[test]
@@ -41,12 +44,13 @@ fn search_bad_limit_is_param_error() {
 #[test]
 fn search_defaults() {
     match parse_args(&args(&["search", "艾尔登法环"])).unwrap() {
-        Command::Search { q, search_type, limit, offset, sort_filter, json } => {
+        Command::Search { q, search_type, limit, offset, sort_filter, time_range, json } => {
             assert_eq!(q, "艾尔登法环");
             assert_eq!(search_type, "link");
             assert_eq!(limit, 20);
             assert_eq!(offset, 0);
             assert_eq!(sort_filter, "");
+            assert_eq!(time_range, "");
             assert!(!json);
         }
         other => panic!("unexpected {:?}", other),

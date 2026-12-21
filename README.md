@@ -24,7 +24,7 @@ cargo build --release
 ## 用法
 
 ```
-xhh-search search <关键词> [--type link|game|user|general] [--limit N] [--offset N] [--sort S] [--json]
+xhh-search search <关键词> [--type link|game|user|general] [--limit N] [--offset N] [--sort-filter S] [--time-range S] [--json]
 xhh-search comments <link_id> [--page N] [--limit N] [--sort hot|new] [--json]
 xhh-search check
 xhh-search --selftest
@@ -39,7 +39,7 @@ xhh-search comments 198769120 --limit 5
 xhh-search search "艾尔登法环" --type link --limit 5 --json
 ```
 
-`--type` 默认 `link`（帖子），`--limit` 默认 20，`--offset` 默认 0。
+`--type` 默认 `link`（帖子），`--limit` 默认 20，`--offset` 默认 0；`--sort-filter` / `--time-range` 默认空串（由接口默认排序/不限时间）。
 `comments` 的 `--page` 默认 1，`--limit` 默认 20，`--sort` 默认 `hot`。
 
 ### 环境变量
@@ -84,7 +84,8 @@ $XHH_HOME/comments-<link_id>-<YYYYMMDD-HHMMSS>/
 - **视频不覆盖**：只处理图文帖和评论，不解析视频内容。
 - **搜索无结果**：接口可能对无意义词返回模糊匹配结果，此时按有结果处理；真正 0 条时退出码为 4。
 - **字段容错**：接口返回的 `hashtags` 可能是字符串数组或对象数组，`price` 可能是字符串或对象，解析层都做了兼容。
-- **User 类型**：`--type user` 返回用户列表（`users[]`：userid / username / avatar）。
+- **公共参数**：请求里的 `heybox_id=36331242`、`imei=58dcf9f48bba35a0` 是从公开参考实现抄来的固定占位值，不是任何人的账号信息。
+- **User 类型**：`--type user` 返回用户列表（`users[]`：userid / username / avatar / follower_count）。
 
 ## 与 xhs-search 的关系
 

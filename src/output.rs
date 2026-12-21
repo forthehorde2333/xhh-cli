@@ -33,6 +33,8 @@ pub struct User {
     pub userid: i64,
     pub username: String,
     pub avatar: String,
+    #[serde(default)]
+    pub follower_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -186,7 +188,13 @@ fn parse_user(info: &Value) -> Option<User> {
         let a = as_str(info.get("avatar").unwrap_or(&Value::Null));
         if a.is_empty() { as_str(info.get("avartar").unwrap_or(&Value::Null)) } else { a }
     };
-    Some(User { userid, username, avatar })
+    // 接口没有独立的 follower_count 字段，粉丝数在 rec_tag 里（形如「粉丝28」）。
+    let follower_count = info
+        .get("rec_tag")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.trim_start_matches("粉丝").parse::<i64>().ok())
+        .unwrap_or(0);
+    Some(User { userid, username, avatar, follower_count })
 }
 
 pub fn parse_search_response(json: &str, search_type: &str) -> Result<SearchResult, String> {
@@ -287,13 +295,16 @@ pub fn parse_comments_value(root: &Value) -> Result<CommentsResult, String> {
     let link = result.get("link").cloned().unwrap_or(Value::Null);
     let mut comments = Vec::new();
     let mut errors = Vec::new();
-    if let Some(arr) = result.get("comments").and_then(|v| v.as_array()) {
-        for (i, v) in arr.iter().enumerate() {
-            match parse_comment_group(v) {
-                Some(c) => comments.push(c),
-                None => errors.push(format!("comments[{}]: 无法解析的评论项", i)),
+    match result.get("comments").and_then(|v| v.as_array()) {
+        Some(arr) => {
+            for (i, v) in arr.iter().enumerate() {
+                match parse_comment_group(v) {
+                    Some(c) => comments.push(c),
+                    None => errors.push(format!("comments[{}]: 无法解析的评论项", i)),
+                }
             }
         }
+        None => errors.push("result.comments 缺失或不是数组".to_string()),
     }
     Ok(CommentsResult {
         link_id: as_i64(link.get("linkid").unwrap_or(&Value::Null)),

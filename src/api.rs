@@ -13,13 +13,14 @@ pub async fn search(
     limit: u32,
     offset: u32,
     sort_filter: &str,
+    time_range: &str,
 ) -> Result<SearchResult, String> {
     let params = vec![
         ("q", q.to_string()),
         ("search_type", search_type.to_string()),
         ("limit", limit.to_string()),
         ("offset", offset.to_string()),
-        ("time_range", String::new()),
+        ("time_range", time_range.to_string()),
         ("sort_filter", sort_filter.to_string()),
     ];
     let v = client.get_json(SEARCH_ENDPOINT, &params).await?;

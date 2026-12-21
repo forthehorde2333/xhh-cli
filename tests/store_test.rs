@@ -54,7 +54,9 @@ fn parse_user_search() {
     assert_eq!(r.users[0].username, "艾登");
     assert_eq!(r.users[0].userid, 12672017);
     assert_eq!(r.users[0].avatar, "https://example.com/a1.jpg");
+    assert_eq!(r.users[0].follower_count, 28);
     assert_eq!(r.users[1].username, "老头环怎么你了");
+    assert_eq!(r.users[1].follower_count, 0);
 }
 
 #[test]
