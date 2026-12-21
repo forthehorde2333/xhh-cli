@@ -30,7 +30,7 @@ xhh-search --selftest
 xhh-search check
 ```
 
-输出：每次调用在 `$XHH_HOME`（默认 `~/.xiaoheihe-search`）下新建目录，写 `results.json` + `list.md`（评论写 `comments.json`）。终端会打印 `[dir] <路径>` 与清单。
+输出：每次调用在 `$XHH_HOME`（默认 `~/.xiaoheihe-search`）下新建目录，写 `results.json` + `list.md`（评论写 `comments.json`）。终端会打印 `[dir] <路径>` 与清单；终端最多显示前 20 条，其余提示见 `results.json` / `comments.json`（完整内容始终落盘）。
 
 ## 判据：什么时候查小黑盒
 

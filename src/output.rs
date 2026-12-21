@@ -315,3 +315,21 @@ pub fn parse_comments_value(root: &Value) -> Result<CommentsResult, String> {
         errors,
     })
 }
+/// Maximum number of entries printed to the terminal; the full list is always
+/// written to the result directory.
+pub const HUMAN_PRINT_LIMIT: usize = 20;
+
+/// Cap the number of entries printed in human-readable output.
+pub fn human_limit(total: usize) -> usize {
+    total.min(HUMAN_PRINT_LIMIT)
+}
+
+/// When output was truncated, return the note telling the user where the full
+/// list is. `file` is the result file name (e.g. results.json).
+pub fn truncate_note(printed: usize, total: usize, file: &str) -> Option<String> {
+    if total > printed {
+        Some(format!("仅显示前 {} 条，其余 {} 条见 {}", printed, total - printed, file))
+    } else {
+        None
+    }
+}

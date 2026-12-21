@@ -3,7 +3,7 @@ use std::process::ExitCode;
 use xiaoheihe_search::api;
 use xiaoheihe_search::cli::{parse_args, Command, USAGE};
 use xiaoheihe_search::client::Client;
-use xiaoheihe_search::output::{CommentsResult, SearchResult};
+use xiaoheihe_search::output::{human_limit, truncate_note, CommentsResult, SearchResult};
 use xiaoheihe_search::store;
 
 fn print_usage() {
@@ -20,14 +20,20 @@ fn print_search_human(r: &SearchResult, dir: &std::path::Path) {
     println!("[dir] {}", dir.display());
     println!("命中 {} 条（type={}）", r.total, r.r#type);
     if r.r#type == "game" || r.r#type == "general" {
-        for (i, g) in r.games.iter().enumerate() {
+        for (i, g) in r.games.iter().take(human_limit(r.games.len())).enumerate() {
             println!("[{}] {} | steam_appid={} | {}", i + 1, g.name, g.steam_appid, g.price);
         }
+        if let Some(note) = truncate_note(human_limit(r.games.len()), r.games.len(), "results.json") {
+            println!("{}", note);
+        }
     }
-    for (i, u) in r.users.iter().enumerate() {
+    for (i, u) in r.users.iter().take(human_limit(r.users.len())).enumerate() {
         println!("[{}] {} | userid={} | 粉丝 {}", i + 1, u.username, u.userid, u.follower_count);
     }
-    for (i, it) in r.items.iter().enumerate() {
+    if let Some(note) = truncate_note(human_limit(r.users.len()), r.users.len(), "results.json") {
+        println!("{}", note);
+    }
+    for (i, it) in r.items.iter().take(human_limit(r.items.len())).enumerate() {
         println!(
             "[{}] {} | 作者 {} | 评 {} · 赞 {} · 踩 {} | {}",
             i + 1,
@@ -39,6 +45,9 @@ fn print_search_human(r: &SearchResult, dir: &std::path::Path) {
             format_time(it.create_at)
         );
     }
+    if let Some(note) = truncate_note(human_limit(r.items.len()), r.items.len(), "results.json") {
+        println!("{}", note);
+    }
 }
 
 fn print_comments_human(r: &CommentsResult, dir: &std::path::Path) {
@@ -47,11 +56,14 @@ fn print_comments_human(r: &CommentsResult, dir: &std::path::Path) {
     for e in &r.errors {
         eprintln!("警告: {}", e);
     }
-    for (i, c) in r.comments.iter().enumerate() {
+    for (i, c) in r.comments.iter().take(human_limit(r.comments.len())).enumerate() {
         println!("[{}] {} ({}): {}", i + 1, c.author, format_time(c.create_at), c.content);
         for sc in &c.sub_comments {
             println!("    └ {} ({}): {}", sc.author, format_time(sc.create_at), sc.content);
         }
+    }
+    if let Some(note) = truncate_note(human_limit(r.comments.len()), r.comments.len(), "comments.json") {
+        println!("{}", note);
     }
 }
 

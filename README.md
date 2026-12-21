@@ -86,6 +86,8 @@ $XHH_HOME/comments-<link_id>-<YYYYMMDD-HHMMSS>/
 - **字段容错**：接口返回的 `hashtags` 可能是字符串数组或对象数组，`price` 可能是字符串或对象，解析层都做了兼容。
 - **公共参数**：请求里的 `heybox_id=36331242`、`imei=58dcf9f48bba35a0` 是从公开参考实现抄来的固定占位值，不是任何人的账号信息。
 - **User 类型**：`--type user` 返回用户列表（`users[]`：userid / username / avatar / follower_count）。
+- **终端显示上限**：终端清单最多打印前 20 条（超出会提示「其余 N 条见 results.json / comments.json」）；`--json` 与落盘文件始终是完整数据。
+- **网络错误**：超时会提示「网络请求超时，请重试」；其他网络失败也会附「请重试」。
 
 ## 与 xhs-search 的关系
 

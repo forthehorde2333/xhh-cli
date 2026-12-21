@@ -59,6 +59,16 @@ pub fn make_nonce(ts: u64) -> String {
     bytes.iter().map(|b| format!("{:02X}", b)).collect()
 }
 
+/// Format a network failure message; timeouts get an explicit hint, and all
+/// network failures suggest retrying.
+pub fn format_network_error(is_timeout: bool, detail: &str) -> String {
+    if is_timeout {
+        format!("网络请求超时: {}，请重试", detail)
+    } else {
+        format!("网络请求失败: {}，请重试", detail)
+    }
+}
+
 pub struct Client {
     http: reqwest::Client,
 }
@@ -84,7 +94,7 @@ impl Client {
             .header("Referer", REFERER)
             .send()
             .await
-            .map_err(|e| format!("网络请求失败: {}", e))?;
+            .map_err(|e| format_network_error(e.is_timeout(), &e.to_string()))?;
         let status = resp.status();
         let text = resp.text().await.map_err(|e| format!("读取响应失败: {}", e))?;
         if !status.is_success() {

@@ -1,4 +1,4 @@
-use xiaoheihe_search::client::build_query;
+use xiaoheihe_search::client::{build_query, format_network_error};
 
 #[test]
 fn build_query_contains_public_params_and_signature() {
@@ -26,4 +26,14 @@ fn build_query_signs_the_endpoint_passed() {
     let params: Vec<(&str, String)> = vec![];
     let qs = build_query("/bbs/app/link/tree", &params, 1699999999, "ABC123");
     assert!(qs.contains("hkey=24TKK82"), "{}", qs);
+}
+
+#[test]
+fn network_error_hints_retry_for_timeout_and_connect() {
+    let timeout = format_network_error(true, "operation timed out");
+    assert!(timeout.contains("超时"), "{}", timeout);
+    assert!(timeout.contains("请重试"), "{}", timeout);
+    let failed = format_network_error(false, "connection refused");
+    assert!(failed.contains("网络请求失败"), "{}", failed);
+    assert!(failed.contains("请重试"), "{}", failed);
 }
