@@ -12,7 +12,10 @@
 
 ## 安装
 
-需要 Rust 工具链（stable）。
+两种方式任选其一：
+
+1. **下载预编译的 `xhh-search.exe`**（[Releases](https://github.com/forthehorde2333/xiaoheihe-search/releases) 页）：放到任意目录并加入 `PATH`（Windows 示例：`setx PATH "%PATH%;<安装目录>"` 后重开终端，或在系统环境变量界面添加）。安装后运行 `xhh-search --selftest` 自检签名算法（离线），`xhh-search check` 查看 `XHH_HOME`。
+2. **从源码构建**（需要 Rust 工具链 stable）：
 
 ```bash
 cargo build --release
