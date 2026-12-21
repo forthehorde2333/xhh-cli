@@ -1,0 +1,55 @@
+{
+  "status": "ok",
+  "msg": "",
+  "result": {
+    "link": {
+      "linkid": 198769120,
+      "title": "72块钱的法环",
+      "description": "desc"
+    },
+    "total_floor_num": 47,
+    "total_page": 10,
+    "comments": [
+      {
+        "comment": [
+          {
+            "commentid": 1023898009,
+            "userid": 72801478,
+            "create_at": 1797051280,
+            "text": "主楼评论",
+            "ip_location": "山西",
+            "child_num": 1,
+            "up": 67,
+            "user": {
+              "username": "用户A"
+            }
+          },
+          {
+            "commentid": 1024742119,
+            "userid": 83704159,
+            "create_at": 1797149280,
+            "text": "楼中楼回复",
+            "ip_location": "辽宁",
+            "user": {
+              "username": "用户B"
+            }
+          }
+        ]
+      },
+      {
+        "comment": [
+          {
+            "commentid": 1023898010,
+            "userid": 72801479,
+            "create_at": 1797051290,
+            "text": "第二条主楼",
+            "ip_location": "北京",
+            "user": {
+              "username": "用户C"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

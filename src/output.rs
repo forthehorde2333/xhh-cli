@@ -81,6 +81,21 @@ fn str_vec(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Real responses return hashtags either as strings or as objects with a `name` field.
+fn hashtag_vec(v: &Value) -> Vec<String> {
+    let Some(arr) = v.as_array() else { return Vec::new() };
+    arr.iter()
+        .filter_map(|x| match x {
+            Value::String(s) => Some(s.clone()),
+            Value::Object(_) => {
+                let n = as_str(x.get("name").unwrap_or(&Value::Null));
+                if n.is_empty() { None } else { Some(n) }
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn check_status(root: &Value) -> Result<(), String> {
     let status = root.get("status").and_then(|v| v.as_str()).unwrap_or("");
     if status != "ok" {
@@ -103,19 +118,50 @@ fn parse_link_item(info: &Value) -> Item {
         create_at: as_i64(info.get("create_at").unwrap_or(&Value::Null)),
         share_url: as_str(info.get("share_url").unwrap_or(&Value::Null)),
         imgs: str_vec(info.get("imgs").unwrap_or(&Value::Null)),
-        hashtags: str_vec(info.get("hashtags").unwrap_or(&Value::Null)),
+        hashtags: hashtag_vec(info.get("hashtags").unwrap_or(&Value::Null)),
     }
 }
 
+/// Real game items carry `price` as an object ({current, initial, ...}) and
+/// `platform_infos` as an array of {key: "steam"}; older fixtures used strings.
 fn parse_game(info: &Value) -> Option<Game> {
-    let list = info.get("game_list")?.as_array()?;
-    let g = list.first()?;
+    // Some payloads wrap the game in game_list; real ones put fields directly on info.
+    let g = if let Some(list) = info.get("game_list").and_then(|v| v.as_array()) {
+        list.first()?
+    } else {
+        info
+    };
+    let name = as_str(g.get("name").unwrap_or(&Value::Null));
+    if name.is_empty() && g.get("steam_appid").is_none() {
+        return None;
+    }
+    let price = match g.get("price") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Object(o)) => as_str(o.get("current").unwrap_or(&Value::Null)),
+        _ => String::new(),
+    };
+    let mut platforms = str_vec(g.get("platforms").unwrap_or(&Value::Null));
+    if platforms.is_empty() {
+        if let Some(infos) = g.get("platform_infos").and_then(|v| v.as_array()) {
+            platforms = infos
+                .iter()
+                .filter_map(|x| {
+                    let k = as_str(x.get("key").unwrap_or(&Value::Null));
+                    if k.is_empty() { None } else { Some(k) }
+                })
+                .collect();
+        }
+    }
+    let image = {
+        let im = as_str(g.get("image").unwrap_or(&Value::Null));
+        if im.is_empty() { as_str(g.get("appicon").unwrap_or(&Value::Null)) } else { im }
+    };
     Some(Game {
         steam_appid: as_i64(g.get("steam_appid").unwrap_or(&Value::Null)),
-        name: as_str(g.get("name").unwrap_or(&Value::Null)),
-        image: as_str(g.get("image").unwrap_or(&Value::Null)),
-        price: as_str(g.get("price").unwrap_or(&Value::Null)),
-        platforms: str_vec(g.get("platforms").unwrap_or(&Value::Null)),
+        name,
+        image,
+        price,
+        platforms,
     })
 }
 
@@ -128,8 +174,14 @@ pub fn parse_search_response(json: &str, search_type: &str) -> Result<SearchResu
     if let Some(arr) = result.get("items").and_then(|v| v.as_array()) {
         for it in arr {
             let info = it.get("info").unwrap_or(&Value::Null);
+            let item_type = it.get("type").and_then(|v| v.as_str()).unwrap_or("");
             match search_type {
-                "link" => items.push(parse_link_item(info)),
+                "link" => {
+                    // Real responses interleave non-post entries (type=space) with no linkid.
+                    if item_type == "link" || info.get("linkid").is_some() {
+                        items.push(parse_link_item(info));
+                    }
+                }
                 "game" => {
                     if let Some(g) = parse_game(info) {
                         games.push(g);
@@ -138,7 +190,7 @@ pub fn parse_search_response(json: &str, search_type: &str) -> Result<SearchResu
                 "general" => {
                     if let Some(g) = parse_game(info) {
                         games.push(g);
-                    } else if info.get("title").is_some() {
+                    } else if info.get("linkid").is_some() || info.get("title").is_some() {
                         items.push(parse_link_item(info));
                     }
                 }
@@ -159,9 +211,9 @@ pub fn parse_search_response(json: &str, search_type: &str) -> Result<SearchResu
 
 fn parse_comment(v: &Value) -> Comment {
     Comment {
-        id: as_i64(v.get("id").unwrap_or(&Value::Null)),
+        id: as_i64(v.get("commentid").or_else(|| v.get("id")).unwrap_or(&Value::Null)),
         author: as_str(v.get("user").and_then(|u| u.get("username")).unwrap_or(&Value::Null)),
-        content: clean_title(&as_str(v.get("content").unwrap_or(&Value::Null))),
+        content: clean_title(&as_str(v.get("text").or_else(|| v.get("content")).unwrap_or(&Value::Null))),
         create_at: as_i64(v.get("create_at").unwrap_or(&Value::Null)),
         sub_comments: v
             .get("sub_comments")
@@ -169,6 +221,23 @@ fn parse_comment(v: &Value) -> Comment {
             .map(|a| a.iter().map(parse_comment).collect())
             .unwrap_or_default(),
     }
+}
+
+/// Real comments come as groups: each element has `comment: [main, reply1, reply2, ...]`.
+/// Older fixtures used a flat {id, content, sub_comments} shape; support both.
+fn parse_comment_group(v: &Value) -> Option<Comment> {
+    if let Some(arr) = v.get("comment").and_then(|x| x.as_array()) {
+        let mut it = arr.iter();
+        let mut main = parse_comment(it.next()?);
+        for sub in it {
+            main.sub_comments.push(parse_comment(sub));
+        }
+        return Some(main);
+    }
+    if v.get("commentid").is_some() || v.get("id").is_some() || v.get("content").is_some() {
+        return Some(parse_comment(v));
+    }
+    None
 }
 
 pub fn parse_comments_response(json: &str) -> Result<CommentsResult, String> {
@@ -184,7 +253,7 @@ pub fn parse_comments_response(json: &str) -> Result<CommentsResult, String> {
         comments: result
             .get("comments")
             .and_then(|v| v.as_array())
-            .map(|a| a.iter().map(parse_comment).collect())
+            .map(|a| a.iter().filter_map(parse_comment_group).collect())
             .unwrap_or_default(),
     })
 }

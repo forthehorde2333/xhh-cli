@@ -1,0 +1,41 @@
+{
+  "status": "ok",
+  "msg": "",
+  "result": {
+    "items": [
+      {
+        "type": "link",
+        "info": {
+          "linkid": 198769120,
+          "userid": 83288060,
+          "title": "72块钱的<em>法环</em>",
+          "description": "再也不怕被背刺了",
+          "comment_num": 99,
+          "link_award_num": 121,
+          "down": 15,
+          "create_at": 1796619524,
+          "share_url": "https://api.xiaoheihe.cn/v3/bbs/app/api/web/share?h_camp=link&link_id=828572eeacbd",
+          "imgs": [
+            "https://example.com/1.jpg"
+          ],
+          "hashtags": [
+            {
+              "topic_id": 442871,
+              "name": "艾尔登法环",
+              "app_id": 1245620
+            }
+          ],
+          "user": {
+            "username": "作者A"
+          }
+        }
+      },
+      {
+        "type": "space",
+        "info": {
+          "something": "非帖子"
+        }
+      }
+    ]
+  }
+}

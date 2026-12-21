@@ -1,0 +1,31 @@
+{
+  "status": "ok",
+  "msg": "",
+  "result": {
+    "items": [
+      {
+        "type": "game",
+        "info": {
+          "steam_appid": 1245620,
+          "name": "艾尔登法环",
+          "image": "https://example.com/g.jpg",
+          "appicon": "https://example.com/icon.jpg",
+          "price": {
+            "is_lowest": 0,
+            "current": "193.7",
+            "initial": "298",
+            "discount": 35
+          },
+          "platform_infos": [
+            {
+              "key": "steam",
+              "price": {}
+            }
+          ],
+          "game_type": "pc",
+          "score": "9.6"
+        }
+      }
+    ]
+  }
+}
