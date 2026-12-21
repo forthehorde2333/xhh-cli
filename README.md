@@ -1,5 +1,99 @@
 # xhh-search
 
-小黑盒（xiaoheihe）搜索工具（Rust，单文件 exe）。
+小黑盒（xiaoheihe）搜索工具，Rust 编写，单文件 exe，无需登录。
 
-> README 占位，Task 6 补全。
+## 它是什么
+
+小黑盒的网页版搜索和评论接口需要 `hkey` 签名。这个工具把签名算法用 Rust 重写，直接请求接口，把结果整理成 JSON 和 Markdown 落盘，方便后续阅读或交给 Agent 处理。
+
+- 匿名可用：不登录就能搜帖子、游戏、用户和综合结果，也能看评论树。
+- 单文件：一个 `xhh-search.exe`，不依赖 Python / Node / 浏览器。
+- 落盘：每次搜索/评论调用都在 `XHH_HOME` 下新建一个目录，保存 `results.json` / `list.md`（或 `comments.json`）。
+
+## 安装
+
+需要 Rust 工具链（stable）。
+
+```bash
+cargo build --release
+# 产物: target/release/xhh-search.exe
+```
+
+把 `xhh-search.exe` 放到 PATH 里，或者直接用它所在的路径调用。
+
+## 用法
+
+```
+xhh-search search <关键词> [--type link|game|user|general] [--limit N] [--offset N] [--sort S] [--json]
+xhh-search comments <link_id> [--page N] [--limit N] [--sort hot|new] [--json]
+xhh-search check
+xhh-search --selftest
+```
+
+示例：
+
+```bash
+xhh-search search "艾尔登法环" --type link --limit 5
+xhh-search search "艾尔登法环" --type game --limit 5
+xhh-search comments 198769120 --limit 5
+xhh-search search "艾尔登法环" --type link --limit 5 --json
+```
+
+`--type` 默认 `link`（帖子），`--limit` 默认 20，`--offset` 默认 0。
+`comments` 的 `--page` 默认 1，`--limit` 默认 20，`--sort` 默认 `hot`。
+
+### 环境变量
+
+| 变量 | 作用 | 默认 |
+|---|---|---|
+| `XHH_HOME` | 落盘根目录 | `~/.xiaoheihe-search` |
+
+### 退出码
+
+| 码 | 含义 |
+|---|---|
+| 0 | 成功 |
+| 1 | 网络/接口/落盘错误 |
+| 2 | 参数错误 |
+| 4 | 搜索无结果 |
+
+## 输出结构
+
+搜索（`search`）：
+
+```
+$XHH_HOME/<type>-<关键词>-<YYYYMMDD-HHMMSS>/
+  results.json   # 结构化结果
+  list.md        # 人类可读清单
+```
+
+评论（`comments`）：
+
+```
+$XHH_HOME/comments-<link_id>-<YYYYMMDD-HHMMSS>/
+  comments.json  # 评论树（含楼中楼）
+```
+
+`results.json` 顶层字段：`query`、`type`、`total`、`items`（帖子）、`games`（游戏）。
+`comments.json` 顶层字段：`link_id`、`title`、`total_floor_num`、`total_page`、`comments`（每项含 `sub_comments`）。
+
+## 已知边界
+
+- **匿名可用**：搜索和评论不需要登录；帖子完整正文接口 `/bbs/app/api/share/data` 需要 `x_xhh_tokenid`（登录态），本工具不覆盖。
+- **详情不覆盖**：`/bbs/web/link/detail` 返回「请使用 APP 查看」，本工具只取搜索结果里的标题/摘要/作者/图片列表。
+- **视频不覆盖**：只处理图文帖和评论，不解析视频内容。
+- **搜索无结果**：接口可能对无意义词返回模糊匹配结果，此时按有结果处理；真正 0 条时退出码为 4。
+- **字段容错**：接口返回的 `hashtags` 可能是字符串数组或对象数组，`price` 可能是字符串或对象，解析层都做了兼容。
+- **User 类型**：`--type user` 目前能请求但未建模输出（返回空结果）。
+
+## 与 xhs-search 的关系
+
+同为「签名直连 + 落盘交付」的形态，但小黑盒是游戏社区（帖子/游戏库/用户），签名只有一套 `hkey`（md5 + 线性变换），不需要 JS 引擎。
+
+## 免责声明
+
+本项目仅用于个人学习与信息检索，请遵守小黑盒的用户协议与相关法律法规，不要高频请求或用于商业用途。接口字段和签名算法可能随平台更新而变化，不保证长期可用。
+
+## License
+
+MIT
