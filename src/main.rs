@@ -178,6 +178,11 @@ async fn run_login_cmd(cmd: xiaoheihe_search::cli::LoginCommand) -> ExitCode {
             let client = Client::with_cookie_header(Some(ck)).with_persist(&home);
             match auth::verify_2fa_with_client(&client, &home, &code).await {
                 Ok(jar) => {
+                    if !jar.has_user_pkey() {
+                        if json { println!("{}", serde_json::json!({"ok":false,"msg":"两步验证后仍未获得 user_pkey 登录态","exit_code":1})); }
+                        else { eprintln!("两步验证后仍未获得 user_pkey 登录态"); }
+                        return ExitCode::from(1);
+                    }
                     if json {
                         println!("{}", serde_json::json!({"ok":true,"msg":"两步验证成功，登录完成","cookie_count":jar.pairs.len()}).to_string());
                     } else {
@@ -240,7 +245,8 @@ async fn run_login_qr(home: &std::path::Path, timeout_override: u64, json: bool)
                 if !json { eprint!("."); let _ = std::io::Write::flush(&mut std::io::stderr()); }
             }
             Ok(auth::QrPoll::Ok { pkey, profile }) => {
-                let base = auth::build_login_cookie_base(&xiaoheihe_search::cookie::CookieJar::default(), &pkey, "");
+                let hb_init = profile.get("heybox_id").map(|v| match v { serde_json::Value::String(s) => s.clone(), o => o.to_string() }).unwrap_or_default();
+                let base = auth::build_login_cookie_base(&xiaoheihe_search::cookie::CookieJar::default(), &pkey, &hb_init);
                 let (jar, info) = auth::finalize_login_session(&client, home, &base, &profile).await;
                 auth::clear_pending(home);
                 if jar.has_user_pkey() {
@@ -526,11 +532,11 @@ async fn run_upload_cmd(cmd: &Command) -> ExitCode {
     for p in paths {
         let mime = match w::image_mime(p) {
             Ok(m) => m,
-            Err(e) => { eprintln!("{}", e); return ExitCode::from(2); }
+            Err(e) => { if json { println!("{}", serde_json::json!({"ok":false,"msg":e,"exit_code":2})); } else { eprintln!("{}", e); } return ExitCode::from(2); }
         };
         let bytes = match std::fs::read(p) {
             Ok(b) => b,
-            Err(e) => { eprintln!("读取图片失败 {}: {}", p.display(), e); return ExitCode::from(2); }
+            Err(e) => { let msg = format!("读取图片失败 {}: {}", p.display(), e); if json { println!("{}", serde_json::json!({"ok":false,"msg":msg,"exit_code":2})); } else { eprintln!("{}", msg); } return ExitCode::from(2); }
         };
         let (width, height) = w::image_dimensions(&bytes);
         info.push((p.clone(), serde_json::json!({
@@ -562,11 +568,11 @@ async fn run_upload_cmd(cmd: &Command) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(msg) => {
-            let is_captcha = msg.contains("show_captcha") || msg.contains("风控");
+            let is_captcha = msg.is_captcha();
             if json {
-                println!("{}", serde_json::json!({"ok":false,"msg":xiaoheihe_search::cookie::redact_secrets(&msg),"exit_code": if is_captcha {5} else {1}}));
+                println!("{}", serde_json::json!({"ok":false,"msg":xiaoheihe_search::cookie::redact_secrets(&msg.to_string()),"exit_code": if is_captcha {5} else {1}}));
             } else {
-                eprintln!("{}", xiaoheihe_search::cookie::redact_secrets(&msg));
+                eprintln!("{}", xiaoheihe_search::cookie::redact_secrets(&msg.to_string()));
                 if is_captcha { eprintln!("提示：先运行 xhh-search login token 补风控 cookie 后再重试"); }
             }
             ExitCode::from(if is_captcha { 5 } else { 1 })
@@ -593,6 +599,15 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
         Command::Post { title, text, topics, imgs, link_tag, yes, json } => (title, text, topics, imgs, link_tag, *yes, *json),
         _ => return ExitCode::from(2),
     };
+    if title.trim().is_empty() || text.trim().is_empty() {
+        let msg = "帖子标题和正文不能为空";
+        if json { println!("{}", serde_json::json!({"ok":false,"msg":msg,"exit_code":2})); } else { eprintln!("{}", msg); }
+        return ExitCode::from(2);
+    }
+    if let Err(e) = w::parse_topic_ids(topics) {
+        if json { println!("{}", serde_json::json!({"ok":false,"msg":e,"exit_code":2})); } else { eprintln!("{}", e); }
+        return ExitCode::from(2);
+    }
     // 先本地校验图片存在与格式（dry-run 也校验，不联网）
     let mut local_info = Vec::new();
     for p in imgs {
@@ -640,8 +655,9 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
     let urls = match w::upload_images(&client, &path_list).await {
         Ok(u) => u,
         Err(msg) => {
-            eprintln!("{}", xiaoheihe_search::cookie::redact_secrets(&msg));
-            let code = if msg.contains("show_captcha") || msg.contains("风控") { 5 } else { 1 };
+            let clean = xiaoheihe_search::cookie::redact_secrets(&msg.to_string());
+            let code = if msg.is_captcha() { 5 } else { 1 };
+            if json { println!("{}", serde_json::json!({"ok":false,"msg":clean,"exit_code":code})); } else { eprintln!("{}", clean); }
             return ExitCode::from(code);
         }
     };

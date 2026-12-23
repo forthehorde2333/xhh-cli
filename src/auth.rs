@@ -186,6 +186,9 @@ pub async fn qr_start(client: &Client, app: &str) -> Result<(String, String, u64
 pub async fn qr_poll_once(client: &Client, qr: &str, app: &str) -> Result<QrPoll, ClientError> {
     let params = vec![("qr".to_string(), qr.to_string()), ("app".to_string(), app.to_string())];
     let (env, sc) = client.request_raw("GET", "/account/qr_state/", &params, None).await?;
+    if env.get("status").and_then(|v| v.as_str()) == Some("show_captcha") {
+        return Err(ClientError::CaptchaRequired("扫码状态接口触发验证码风控".to_string()));
+    }
     Ok(parse_qr_state_response_with_cookies(&env, &sc))
 }
 
@@ -212,7 +215,7 @@ pub async fn finalize_login_session(client: &Client, home: &Path, base_jar: &Coo
             Ok((env, sc)) => {
                 let mut merged = merge_set_cookies_and_persist(&home, &base, &sc);
                 let res = envelope_result(env.clone()).unwrap_or(fb.clone());
-                let hbid = res.get("heybox_id").or_else(|| res.get("account_detail").and_then(|d| d.get("userid"))).map(|v| match v {
+                let hbid = res.get("heybox_id").or_else(|| res.get("profile").and_then(|p| p.get("heybox_id"))).or_else(|| res.get("account_detail").and_then(|d| d.get("userid"))).or_else(|| fb.get("profile").and_then(|p| p.get("heybox_id"))).or_else(|| fb.get("heybox_id")).map(|v| match v {
                     serde_json::Value::String(s) => s.clone(),
                     other => other.to_string(),
                 }).unwrap_or_default();
@@ -284,7 +287,8 @@ pub async fn verify_2fa_with_client(client: &Client, home: &Path, code6: &str) -
     }
     let pending = load_pending(home).ok_or_else(|| "没有挂起的两步验证会话，请重新登录".to_string())?;
     let (env, set_cookies) = client.request_raw("GET", "/account/google_2fa_verify/", &[("code".to_string(), code6.to_string())], None).await.map_err(|e| e.to_string())?;
-    envelope_result(env).map_err(|e| e.to_string())?;
+    let res_val = envelope_result(env).map_err(|e| e.to_string())?;
+    let body_pkey = res_val.get("pkey").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string());
     let base_str = pending.get("cookies").and_then(|v| v.as_str()).unwrap_or("");
     let mut base = CookieJar::parse(base_str);
     if let Some(ref ck) = client.cookie_header {
@@ -293,10 +297,8 @@ pub async fn verify_2fa_with_client(client: &Client, home: &Path, code6: &str) -
     for sc in &set_cookies {
         base.absorb_set_cookie(sc);
     }
-    if let Some(pk) = pending.get("pkey").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-        if !base.has_user_pkey() {
-            base = build_login_cookie_base(&base, pk, "");
-        }
+    if let Some(pk) = body_pkey.or_else(|| pending.get("pkey").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string())) {
+        base = build_login_cookie_base(&base, &pk, "");
     }
     save_store(home, &base, None)?;
     clear_pending(home);

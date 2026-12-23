@@ -110,6 +110,7 @@ fn upload_cli_dry_run_and_param_errors_never_hit_network() {
     let bin = env!("CARGO_BIN_EXE_xhh-search");
     let out = std::process::Command::new(bin)
         .env("XHH_HOME", dir.join("home"))
+        .env("XHH_API_BASE_URL", "http://127.0.0.1:1")
         .arg("upload").arg(&p).arg("--json")
         .output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));

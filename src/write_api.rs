@@ -3,6 +3,26 @@
 use serde::Serialize;
 use crate::client::{Client, ClientError};
 
+#[derive(Debug)]
+pub enum UploadError {
+    Client(ClientError),
+    Local(String),
+}
+impl std::fmt::Display for UploadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self { UploadError::Client(e) => write!(f, "{}", e), UploadError::Local(m) => write!(f, "{}", m) }
+    }
+}
+impl UploadError {
+    pub fn is_captcha(&self) -> bool { matches!(self, UploadError::Client(ClientError::CaptchaRequired(_))) }
+}
+impl From<String> for UploadError {
+    fn from(s: String) -> Self { UploadError::Local(s) }
+}
+impl From<ClientError> for UploadError {
+    fn from(e: ClientError) -> Self { UploadError::Client(e) }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct WriteResult {
     pub action: String,
@@ -185,9 +205,9 @@ fn extract_credentials(res: &serde_json::Value) -> Result<(String, String, Strin
     Ok((sid, skey, token, st, et))
 }
 
-pub async fn upload_one(client: &Client, path: &Path, cos_endpoint_override: Option<&str>) -> Result<String, String> {
-    let mime = image_mime(path)?;
-    let bytes = std::fs::read(path).map_err(|e| format!("读取图片失败: {}", crate::cookie::redact_secrets(&e.to_string())))?;
+pub async fn upload_one(client: &Client, path: &Path, cos_endpoint_override: Option<&str>) -> Result<String, UploadError> {
+    let mime = image_mime(path).map_err(UploadError::Local)?;
+    let bytes = std::fs::read(path).map_err(|e| UploadError::Local(format!("读取图片失败: {}", crate::cookie::redact_secrets(&e.to_string()))))?;
     let (w, h) = image_dimensions(&bytes);
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("image.png").to_string();
     let file_infos = serde_json::json!([{
@@ -199,10 +219,10 @@ pub async fn upload_one(client: &Client, path: &Path, cos_endpoint_override: Opt
         ("scope".to_string(), "bbs".to_string()),
         ("need_cache".to_string(), "0".to_string()),
     ];
-    let info = client.post_form("/bbs/app/api/qcloud/cos/upload/info/v2", &[], &info_form).await.map_err(|e| e.to_string())?;
-    let keys = info.get("keys").and_then(|v| v.as_array()).ok_or("upload_info 响应缺少 keys")?.clone();
+    let info = client.post_form("/bbs/app/api/qcloud/cos/upload/info/v2", &[], &info_form).await?;
+    let keys = info.get("keys").and_then(|v| v.as_array()).ok_or_else(|| UploadError::Local("upload_info 响应缺少 keys".to_string()))?.clone();
     let region = info.get("region").and_then(|v| v.as_str()).unwrap_or("ap-shanghai").to_string();
-    let bucket = info.get("bucket").and_then(|v| v.as_str()).ok_or("upload_info 响应缺少 bucket")?.to_string();
+    let bucket = info.get("bucket").and_then(|v| v.as_str()).ok_or_else(|| UploadError::Local("upload_info 响应缺少 bucket".to_string()))?.to_string();
 
     let mimetypes: Vec<&str> = keys.iter().map(|_| mime).collect();
     let tok_form = vec![
@@ -210,7 +230,7 @@ pub async fn upload_one(client: &Client, path: &Path, cos_endpoint_override: Opt
         ("keys".to_string(), serde_json::Value::Array(keys.clone()).to_string()),
         ("mimetypes".to_string(), serde_json::to_string(&mimetypes).map_err(|e| e.to_string())?),
     ];
-    let tok = client.post_form("/bbs/app/api/qcloud/cos/upload/token/v2", &[], &tok_form).await.map_err(|e| e.to_string())?;
+    let tok = client.post_form("/bbs/app/api/qcloud/cos/upload/token/v2", &[], &tok_form).await.map_err(|e| UploadError::Local(e.to_string()))?;
     let (sid, skey, token, st, et) = extract_credentials(&tok)?;
     let sign_time = format!("{};{}", st, et);
 
@@ -229,11 +249,11 @@ pub async fn upload_one(client: &Client, path: &Path, cos_endpoint_override: Opt
             .header("Authorization", auth)
             .header("x-cos-security-token", &token)
             .body(bytes.clone())
-            .send().await.map_err(|e| format!("COS PUT 网络失败: {}", crate::cookie::redact_secrets(&e.to_string())))?;
+            .send().await.map_err(|e| UploadError::Local(format!("COS PUT 网络失败: {}", crate::cookie::redact_secrets(&e.to_string()))))?;
         if !resp.status().is_success() {
             let code = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
-            return Err(format!("COS PUT 失败 HTTP {}: {}", code, crate::cookie::redact_secrets(&body.chars().take(200).collect::<String>())));
+            return Err(UploadError::Local(format!("COS PUT 失败 HTTP {}: {}", code, crate::cookie::redact_secrets(&body.chars().take(200).collect::<String>()))));
         }
     }
 
@@ -244,7 +264,7 @@ pub async fn upload_one(client: &Client, path: &Path, cos_endpoint_override: Opt
     let cb = client.post_form("/bbs/app/api/qcloud/cos/upload/callback/v2", &[], &cb_form).await.map_err(|e| e.to_string())?;
     cb.get("preview_urls").and_then(|v| v.as_array()).and_then(|a| a.first()).and_then(|v| v.as_str())
         .map(|s| s.to_string())
-        .ok_or_else(|| "upload_callback 未返回 preview_urls[0]".to_string())
+        .ok_or_else(|| UploadError::Local("upload_callback 未返回 preview_urls[0]".to_string()))
 }
 
 fn url_host(base: &str) -> String {
@@ -252,17 +272,17 @@ fn url_host(base: &str) -> String {
     s.split('/').next().unwrap_or(s).to_string()
 }
 
-pub async fn upload_images(client: &Client, paths: &[PathBuf]) -> Result<Vec<String>, String> {
+pub async fn upload_images(client: &Client, paths: &[PathBuf]) -> Result<Vec<String>, UploadError> {
     let cos_override = std::env::var("XHH_COS_BASE_URL_OVERRIDE").ok().filter(|s| !s.trim().is_empty());
     upload_images_with_override(client, paths, cos_override.as_deref()).await
 }
 
-pub async fn upload_images_with_override(client: &Client, paths: &[PathBuf], cos_override: Option<&str>) -> Result<Vec<String>, String> {
+pub async fn upload_images_with_override(client: &Client, paths: &[PathBuf], cos_override: Option<&str>) -> Result<Vec<String>, UploadError> {
     let mut urls = Vec::with_capacity(paths.len());
     for (idx, p) in paths.iter().enumerate() {
         match upload_one(client, p, cos_override).await {
             Ok(u) => urls.push(u),
-            Err(e) => return Err(format!("第 {} 张图片 {} 上传失败（已成功 {} 张，已上传图片不撤回）: {}", idx + 1, p.display(), urls.len(), e)),
+            Err(e) => return Err(if e.is_captcha() { UploadError::Client(ClientError::CaptchaRequired(e.to_string())) } else { UploadError::Local(format!("第 {} 张图片 {} 上传失败（已成功 {} 张，已上传图片不撤回）: {}", idx + 1, p.display(), urls.len(), e)) }),
         }
     }
     Ok(urls)
@@ -317,10 +337,7 @@ pub fn post_form_payload(
 }
 
 pub async fn get_post_limits(client: &Client) -> Result<serde_json::Value, ClientError> {
-    // 只读接口走 get_json 兼容完整 envelope 解包
-    let env = client.get_json("/bbs/app/profile/post/limits", &[]).await
-        .map_err(|m| if m.contains("show_captcha") { ClientError::CaptchaRequired(m) } else { ClientError::Business(m) })?;
-    envelope_result_pub(env)
+    client.get_json_typed("/bbs/app/profile/post/limits", &[]).await
 }
 
 pub fn envelope_result_pub(env: serde_json::Value) -> Result<serde_json::Value, ClientError> {

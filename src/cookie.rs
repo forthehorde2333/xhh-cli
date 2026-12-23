@@ -180,7 +180,7 @@ pub fn clear_login(jar: &mut CookieJar, all: bool) {
 
 /// Redact sensitive key/value pairs, JSON string values and mainland mobile numbers.
 pub fn redact_secrets(text: &str) -> String {
-    const KEYS: [&str; 6] = ["user_pkey", "x_xhh_tokenid", "phone_num", "pkey", "phone", "code"];
+    const KEYS: [&str; 13] = ["user_pkey", "x_xhh_tokenid", "phone_num", "tmpsecretkey", "tmpsecretid", "sessiontoken", "securitytoken", "authorization", "signature", "pkey", "phone", "code", "q-ak"];
     let b = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
@@ -227,7 +227,31 @@ pub fn redact_secrets(text: &str) -> String {
             i += ch.len_utf8();
         }
     }
-    mask_phone_numbers(&out)
+    mask_phone_numbers(&mask_xml_secrets(&out))
+}
+
+fn mask_xml_secrets(s: &str) -> String {
+    const TAGS: [&str; 6] = ["Signature", "SecurityToken", "SecretId", "SecretKey", "Token", "Authorization"];
+    let mut cur = s.to_string();
+    for tag in TAGS {
+        let open = format!("<{}>", tag);
+        let close = format!("</{}>", tag);
+        let mut out = String::with_capacity(cur.len());
+        let mut rest = cur.as_str();
+        while let Some(p) = rest.find(&open) {
+            out.push_str(&rest[..p]);
+            let after = &rest[p + open.len()..];
+            if let Some(q) = after.find(&close) {
+                out.push_str(&open);
+                out.push_str("<redacted>");
+                out.push_str(&close);
+                rest = &after[q + close.len()..];
+            } else { break; }
+        }
+        out.push_str(rest);
+        cur = out;
+    }
+    cur
 }
 
 fn mask_phone_numbers(s: &str) -> String {

@@ -6,9 +6,10 @@ use crate::cookie::{load_store, redact_secrets, save_store, CookieJar};
 use crate::sign::generate_code;
 use md5::{Digest, Md5};
 
+pub const UA_VERSION_CHECK: &str = "999.0.4";
 pub const BASE_URL: &str = "https://api.xiaoheihe.cn";
 pub const REFERER: &str = "https://www.xiaoheihe.cn/";
-pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
 
 pub fn base_url_from_env() -> String {
     std::env::var("XHH_API_BASE_URL").ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| BASE_URL.to_string())
@@ -55,7 +56,7 @@ fn build_query_with_heybox(endpoint: &str, params: &[(&str, String)], ts: u64, n
         ("x_os_type", "Windows"),
         ("device_info", "Chrome"),
         ("x_app", "heybox_chat"),
-        ("version", "999.0.3"),
+        ("version", "999.0.4"),
         ("web_version", "1.0.0"),
         ("chat_os_type", "web"),
         ("chat_version", "1.24.4"),
@@ -268,12 +269,14 @@ impl Client {
             };
 
             if !status.is_success() {
-                if envelope_result(parsed.clone()).is_ok() {
-                    return Ok((parsed, set_cookies));
+                match envelope_result(parsed.clone()) {
+                    Err(e @ ClientError::CaptchaRequired(_)) | Err(e @ ClientError::NotLoggedIn(_)) => return Err(e),
+                    _ => {
+                        let msg = parsed.get("msg").or_else(|| parsed.get("message")).and_then(|m| m.as_str()).unwrap_or("");
+                        let detail = if msg.is_empty() { format!("HTTP {}", status.as_u16()) } else { format!("HTTP {}: {}", status.as_u16(), msg) };
+                        return Err(ClientError::Network(redact_secrets(&detail)));
+                    }
                 }
-                let msg = parsed.get("msg").or_else(|| parsed.get("message")).and_then(|m| m.as_str()).unwrap_or("");
-                let detail = if msg.is_empty() { format!("HTTP {}", status.as_u16()) } else { format!("HTTP {}: {}", status.as_u16(), msg) };
-                return Err(ClientError::Network(redact_secrets(&detail)));
             }
             return Ok((parsed, set_cookies));
         }
@@ -299,6 +302,12 @@ impl Client {
     ) -> Result<serde_json::Value, ClientError> {
         let (env, _) = self.request_raw("POST", endpoint, params, Some(form)).await?;
         envelope_result(env)
+    }
+
+    pub async fn get_json_typed(&self, endpoint: &str, params: &[(&str, String)]) -> Result<serde_json::Value, ClientError> {
+        let owned: Vec<(String, String)> = params.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+        let (v, _) = self.request_raw("GET", endpoint, &owned, None).await?;
+        envelope_result(v)
     }
 
     pub async fn get_json(&self, endpoint: &str, params: &[(&str, String)]) -> Result<serde_json::Value, String> {
