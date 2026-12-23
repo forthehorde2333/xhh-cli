@@ -532,6 +532,12 @@ fn main() -> ExitCode {
             }
             Command::Post { .. } => run_post_cmd(&cmd).await,
             Command::MdRender { file, json } => run_md_render_cmd(file, json),
+            Command::Mcp { allow_write, max_writes } => {
+                match xhh_cli::mcp::run_mcp_server(xhh_cli::mcp::McpOptions { allow_write, max_writes }).await {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(e) => { eprintln!("MCP 运行出错: {}", e); ExitCode::from(1) }
+                }
+            }
             Command::Vote { .. } | Command::Coin { .. } => run_vote_coin_cmd(&cmd).await,
             Command::Logout { all, json } => {
                 match auth::logout_local(&home_path(), all) {

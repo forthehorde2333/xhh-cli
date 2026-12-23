@@ -11,3 +11,4 @@ pub mod throttle;
 pub mod games;
 pub mod post_content;
 pub mod md_post;
+pub mod mcp;
