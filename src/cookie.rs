@@ -190,7 +190,18 @@ pub fn save_store(home: &Path, jar: &CookieJar, meta: Option<&serde_json::Value>
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
     }
-    if let Err(e) = std::fs::rename(&tmp, &path) {
+    let mut last_err = None;
+    for attempt in 0..20 {
+        match std::fs::rename(&tmp, &path) {
+            Ok(()) => { last_err = None; break; }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && attempt < 19 => {
+                last_err = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(e) => { last_err = Some(e); break; }
+        }
+    }
+    if let Some(e) = last_err {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("替换凭据文件失败: {}", e));
     }
@@ -223,7 +234,7 @@ pub fn redact_secrets(text: &str) -> String {
                     while j < b.len() && (b[j] == b'"' || b[j] == b'\'' || b[j].is_ascii_whitespace()) {
                         j += 1;
                     }
-                    if b[j..].starts_with(b"%3D") {
+                    if j + 3 <= b.len() && b[j..j + 3].eq_ignore_ascii_case(b"%3D") {
                         j += 3;
                     } else if j < b.len() && (b[j] == b'=' || b[j] == b':') {
                         j += 1;
@@ -254,6 +265,9 @@ pub fn redact_secrets(text: &str) -> String {
                         if let Some(q) = quote {
                             if b[j] == q {
                                 break; // 闭合引号留给后续原文输出，保持 JSON 合法
+                            }
+                            if ch == '\n' || ch == '\r' {
+                                break; // JSON 字符串内不允许裸换行，防止截断输入吞掉后续结构
                             }
                             j += ch.len_utf8();
                         } else {
@@ -293,48 +307,52 @@ pub fn redact_secrets(text: &str) -> String {
 }
 
 fn mask_xml_secrets(s: &str) -> String {
+    // 纯字节 ASCII 大小写不敏感匹配，绝不使用 to_lowercase() 偏移原串（避免 İ 等字符改变字节长度）
     const TAGS: [&str; 6] = ["signature", "securitytoken", "secretid", "secretkey", "token", "authorization"];
-    let mut cur = s.to_string();
+    fn find_ci(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+        if from > hay.len() || needle.is_empty() || from + needle.len() > hay.len() { return None; }
+        hay[from..].windows(needle.len()).position(|w| w.eq_ignore_ascii_case(needle)).map(|p| from + p)
+    }
+    let mut cur = s.as_bytes().to_vec();
     for tag in TAGS {
-        let lower_orig = cur.to_lowercase();
-        let needle = format!("<{}", tag);
-        let close_needle = format!("</{}", tag);
-        let mut out = String::with_capacity(cur.len());
+        let needle = format!("<{}", tag).into_bytes();
+        let close_needle = format!("</{}", tag).into_bytes();
+        let mut out: Vec<u8> = Vec::with_capacity(cur.len());
         let mut pos = 0;
         while pos < cur.len() {
-            let Some(rel) = lower_orig[pos..].find(&needle) else {
-                out.push_str(&cur[pos..]);
+            let Some(p) = find_ci(&cur, &needle, pos) else {
+                out.extend_from_slice(&cur[pos..]);
+                pos = cur.len();
                 break;
             };
-            let p = pos + rel;
             let after = p + needle.len();
-            if after >= cur.len() || !(cur.as_bytes()[after] == b'>' || cur.as_bytes()[after].is_ascii_whitespace()) {
-                out.push_str(&cur[pos..after]);
+            if after >= cur.len() || !(cur[after] == b'>' || cur[after].is_ascii_whitespace()) {
+                out.extend_from_slice(&cur[pos..after]);
                 pos = after;
                 continue;
             }
-            let Some(rel_gt) = cur[after..].find('>') else {
-                out.push_str(&cur[pos..]);
+            // 开标签内遇到属性含 '>' 引号包裹的情况属极少数，保持简单查找 '>'，并保证 pos 对齐到字符边界
+            let Some(rel_gt) = cur[after..].iter().position(|&b| b == b'>') else {
+                out.extend_from_slice(&cur[pos..]);
+                pos = cur.len();
                 break;
             };
             let open_end = after + rel_gt + 1;
-            out.push_str(&cur[pos..open_end]);
-            if let Some(cpos_rel) = lower_orig[open_end..].find(&close_needle) {
-                let cpos = open_end + cpos_rel;
-                let close_gt = cur[cpos..].find('>').map(|g| cpos + g + 1).unwrap_or(cur.len());
-                out.push_str("<redacted>");
-                out.push_str(&cur[cpos..close_gt]);
+            out.extend_from_slice(&cur[pos..open_end]);
+            if let Some(cpos) = find_ci(&cur, &close_needle, open_end) {
+                out.extend_from_slice(b"<redacted>");
+                let close_gt = cur[cpos..].iter().position(|&b| b == b'>').map(|g| cpos + g + 1).unwrap_or(cur.len());
+                out.extend_from_slice(&cur[cpos..close_gt]);
                 pos = close_gt;
             } else {
-                let rest = &cur[open_end..];
-                let end_off = rest.find(['<', '\n']).unwrap_or(rest.len());
-                out.push_str("<redacted>");
-                pos = open_end + end_off;
+                out.extend_from_slice(b"<redacted>");
+                pos = cur.len();
             }
         }
+        // 保证输出仍是合法 UTF-8（仅替换了纯 ASCII 区间，原边界保留）
         cur = out;
     }
-    cur
+    String::from_utf8(cur).unwrap_or_default()
 }
 
 fn mask_phone_numbers(s: &str) -> String {

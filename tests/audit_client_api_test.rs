@@ -72,3 +72,20 @@ fn comments_cli_show_captcha_exits_5_with_json() {
     }
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[tokio::test]
+async fn p_captcha_matrix_all_methods_and_no_get_retry() {
+    let statuses = [200, 201, 400, 401, 403, 429, 500, 502];
+    for st in statuses {
+        let srv = common::spawn_mock(move |_, _| (st, vec![], r#"{"status":"show_captcha","msg":"captcha"}"#.to_string()));
+        let c = Client::with_cookie_and_base_url(Some("heybox_id=36331242".to_string()), &srv.base_url);
+        let r1 = c.request_raw("GET", "/t", &[], None).await;
+        assert!(matches!(r1, Err(ClientError::CaptchaRequired(_))), "GET status {} not captcha", st);
+        assert_eq!(srv.call_count(), 1, "GET show_captcha must NOT retry: status {}", st);
+        assert!(matches!(c.post_form("/t", &[], &[]).await, Err(ClientError::CaptchaRequired(_))), "POST status {}", st);
+        let r3 = xhh_cli::api::search(&c, "q", "link", 5, 0, "", "").await;
+        assert_eq!(r3.unwrap_err().exit_code(), 5, "search status {}", st);
+        let r4 = xhh_cli::api::comments(&c, "123", 1, 20, "hot").await;
+        assert_eq!(r4.unwrap_err().exit_code(), 5, "comments status {}", st);
+    }
+}

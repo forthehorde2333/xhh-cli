@@ -100,3 +100,42 @@ fn all_write_json_failures_print_valid_json_matching_exit_code() {
     let _ = std::fs::remove_dir_all(&empty_home);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn post_empty_title_or_text_exits_2_before_reading_images_or_network() {
+    for (args, tag) in [
+        (vec!["post", "--title", "  ", "--text", "正文"], "blank_title"),
+        (vec!["post", "--title", "标题", "--text", ""], "empty_text"),
+        (vec!["post", "--title", "标题", "--text", "   "], "blank_text"),
+    ] {
+        let mut a = args.clone();
+        a.extend(["--yes", "--json"]);
+        let (code, stdout, _) = run_cli(&tmp_home("dt"), "http://127.0.0.1:9", &a);
+        assert_eq!(code, 2, "{}: {}", tag, stdout);
+        let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(v["exit_code"], 2);
+        // 不带 --yes 也应退出 2
+        let (code2, _, _) = run_cli(&tmp_home("dt"), "http://127.0.0.1:9", &args);
+        assert_eq!(code2, 2);
+    }
+}
+
+#[test]
+fn post_and_vote_dry_run_preserve_main_contract_shapes() {
+    let (code, stdout, _) = run_cli(&tmp_home("dt"), "http://127.0.0.1:9", &["post", "--title", "标题", "--text", "正文"]);
+    assert_eq!(code, 0);
+    assert!(stdout.contains("正文预览:"), "non-json post dry-run lost original lines: {}", stdout);
+
+    let (code, stdout, _) = run_cli(&tmp_home("dt"), "http://127.0.0.1:9", &["post", "--title", "标题", "--text", "正文", "--json"]);
+    assert_eq!(code, 0);
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(v.get("local_images").is_some() && v.get("preview").is_some(), "post --json dry-run contract drift: {}", v);
+    assert!(v["preview"].is_object(), "post preview must stay object: {}", v["preview"]);
+    assert_eq!(v["preview"]["link_tag"], "27");
+
+    let (code, stdout, _) = run_cli(&tmp_home("dt"), "http://127.0.0.1:9", &["vote", "123", "--options", "1,2", "--json"]);
+    assert_eq!(code, 0);
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(v["preview"].is_object(), "vote preview must stay object as on main: {}", v["preview"]);
+    assert_eq!(v["preview"]["link_id"], "123");
+}

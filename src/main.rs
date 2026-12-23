@@ -293,6 +293,7 @@ async fn run_login_qr(home: &std::path::Path, timeout_override: u64, json: bool)
             Err(e) => {
                 if e.exit_code() == 5 {
                     eprintln!("\n扫码接口风控限制: {}", e);
+                    auth::clear_pending(home);
                     return ExitCode::from(5);
                 }
                 eprintln!("\n查询扫码状态出错: {}", e);
@@ -590,33 +591,37 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
         Command::Post { title, text, topics, imgs, yes, json } => (title, text, topics, imgs, *yes, *json),
         _ => return ExitCode::from(1),
     };
+    if title.trim().is_empty() || text.trim().is_empty() {
+        return write_json_err("帖子标题和正文不能为空", 2, json, "");
+    }
     if let Err(e) = w::parse_topic_ids(topics) {
         return write_json_err(&e, 2, json, "");
     }
     let mut preloaded: Vec<(std::path::PathBuf, Vec<u8>, String, u32, u32)> = Vec::new();
-    for p in imgs {
+    for (idx, p) in imgs.iter().enumerate() {
         match w::read_local_image(p) {
-            Ok((b, mime, w, h)) => preloaded.push((p.clone(), b, mime.to_string(), w, h)),
-            Err(e) => return write_json_err(&e, 2, json, ""),
+            Ok((b, mime, iw, ih)) => preloaded.push((p.clone(), b, mime.to_string(), iw, ih)),
+            Err(e) => return write_json_err(&format!("第 {} 张图片（{}）读取失败：{}", idx + 1, p.display(), e), 2, json, ""),
         }
     }
     if !yes {
-        let imgs_preview: Vec<serde_json::Value> = preloaded.iter().map(|(p, _, _, _, _)| serde_json::json!(p.display().to_string())).collect();
+        let local_info: Vec<(std::path::PathBuf, u32, u32)> = preloaded.iter().map(|(p, _, _, w, h)| (p.clone(), *w, *h)).collect();
+        let placeholder_urls: Vec<(String, u32, u32)> = local_info.iter().map(|(p, w, h)| (format!("待上传:{}", p.display()), *w, *h)).collect();
+        let form = w::post_form_payload(title, text, topics, &placeholder_urls).unwrap_or_default();
+        let form_obj: serde_json::Map<String, serde_json::Value> = form.into_iter().map(|(k, v)| (k, serde_json::Value::String(v))).collect();
         if json {
-            let placeholder: Vec<(String, u32, u32)> = preloaded.iter().map(|(p, _, _, w, h)| (format!("preview://{}", p.file_name().and_then(|s| s.to_str()).unwrap_or("img.png")), *w, *h)).collect();
-            let preview_val = w::post_form_payload(title, text, topics, &placeholder)
-                .ok()
-                .map(|f| f.into_iter().map(|(k, v)| (k, serde_json::Value::String(v))).collect::<serde_json::Map<String, serde_json::Value>>())
-                .map(serde_json::Value::Object)
-                .unwrap_or(serde_json::Value::Null);
             println!("{}", serde_json::json!({
-                "action":"post", "dry_run":true, "ok":true, "title":title, "link_tag":"27",
-                "topic_ids": topics, "images": imgs_preview, "preview": preview_val,
-                "msg":"post 预览：加 --yes 才会上传图片并发布帖子"
+                "action":"post", "dry_run":true, "ok":true, "title":title, "link_tag":w::LINK_TAG,
+                "preview": form_obj,
+                "local_images":imgs.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+                "msg":"post 预览（未查询 limits、未上传图片；preview 即待发送 form 字段，图片 url 待上传后填入）：加 --yes 才会实发"
             }));
         } else {
-            println!("[预览 dry_run: true] 标题: {} (link_tag=27)", title);
-            println!("  正文 {} 字，图片 {} 张，话题 {:?}", text.chars().count(), imgs.len(), topics);
+            println!("[预览 dry_run: true] 加 --yes 后流程：查 limits → 上传 {} 张图 → 发布图文帖", imgs.len());
+            println!("标题: {} (link_tag={})", title, w::LINK_TAG);
+            println!("字数: {} | 话题: {}", text.chars().count(), form_obj.get("topic_ids").and_then(|v| v.as_str()).unwrap_or(""));
+            println!("正文预览: {}", form_obj.get("desc").and_then(|v| v.as_str()).unwrap_or(""));
+            for (p, _, _) in &local_info { println!("待上传本地图: {}", p.display()); }
         }
         return ExitCode::SUCCESS;
     }
@@ -675,8 +680,10 @@ async fn run_vote_coin_cmd(cmd: &Command) -> ExitCode {
         Ok(f) => f,
         Err(e) => return write_json_err(&e, 2, json, ""),
     };
-    let preview: Vec<serde_json::Value> = form.iter().map(|(k, v)| serde_json::json!([k, v])).collect();
+    let preview_arr: Vec<serde_json::Value> = form.iter().map(|(k, v)| serde_json::json!([k, v])).collect();
+    let preview_obj: serde_json::Map<String, serde_json::Value> = form.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone()))).collect();
     if !yes {
+        let preview = if action == "vote" { serde_json::Value::Object(preview_obj) } else { serde_json::Value::Array(preview_arr) };
         if json { println!("{}", serde_json::json!({"action":action,"dry_run":true,"ok":true,"link_id":link_id,"preview":preview,"msg":format!("{} 预览：加 --yes 才会发送", action)})); }
         else { println!("[预览 dry_run: true] 动作 {}（加 --yes 才会真正执行）: {}", action, serde_json::to_string(&preview).unwrap_or_default()); }
         return ExitCode::SUCCESS;

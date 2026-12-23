@@ -67,3 +67,46 @@ fn redact_unquoted_value_with_escaped_quote_does_not_leak() {
     let out = redact_secrets(raw);
     assert!(!out.contains("TAIL_SECRET_222"), "unquoted escaped quote leaked: {}", out);
 }
+
+#[test]
+fn redact_xml_with_unicode_expanding_chars_does_not_panic() {
+    // U+0130 (İ) 小写展开为 i + 组合符，字节长度从 2 变 3，曾导致原串索引越界/非字符边界 panic
+    for s in [
+        "<Token a=\"İİİ\">İ秘密SECRET</Token>",
+        "<signature>İİİLONGSECRETKEYVALUE</signature>",
+        "<SecretKey a='é'>中文SECRET123</SECRETKEY>",
+    ] {
+        let out = redact_secrets(s);
+        for leak in ["LONGSECRETKEYVALUE", "SECRET123"] {
+            assert!(!out.contains(leak), "xml secret leaked: {}", out);
+        }
+    }
+}
+
+#[test]
+fn redact_lowercase_pct3d_and_extra_regressions() {
+    let out = redact_secrets("pkey%3dLOWERCASESECRET123");
+    assert!(!out.contains("LOWERCASESECRET123"), "lowercase %3d leaked: {}", out);
+    let long_pkey = "K".repeat(240);
+    assert!(!redact_secrets(&format!("TMPSECRETKEY={}", long_pkey)).contains(&long_pkey));
+    assert!(!redact_secrets(&format!("USER_PKEY={}", long_pkey)).contains(&long_pkey));
+}
+
+#[test]
+fn redact_quoted_complete_property_no_suffix_leak() {
+    let vals = [
+        format!("abcdefgh ijklmno pqrs{}tuv{}wxyz", "\\\"", "\\"),
+        format!("part1\\npart2\\npart3{}part4", "\\\""),
+        format!("seg-a seg-b seg-c{}seg-d", "\\\""),
+    ];
+    for v in vals {
+        let json_input = format!("{{\"pkey\":\"{}\",\"other\":42}}", v);
+        let out = redact_secrets(&json_input);
+        // 验证输出本身是合法 JSON（闭合引号保留完整）
+        let parsed: Result<serde_json::Value, _> = serde_json::from_str(&out);
+        assert!(parsed.is_ok(), "output must remain valid JSON: {}", out);
+        for seg in v.split(|c: char| !c.is_ascii_alphanumeric()).filter(|s| s.len() >= 4) {
+            assert!(!out.contains(seg), "quoted suffix {} leaked: {}", seg, out);
+        }
+    }
+}

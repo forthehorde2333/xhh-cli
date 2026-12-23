@@ -109,6 +109,9 @@ fn switch_account_login_removes_old_identity_but_keeps_risk_token() {
     let a = CookieJar::parse("user_pkey=PK_A; pkey=PK_A; heybox_id=111; user_heybox_id=111; nickname=AliceOld; level=9; x_xhh_tokenid=RISK_KEEP_1");
     save_store(&home, &a, None).unwrap();
     let merged = xhh_cli::auth::merge_login_session_fresh(&home, &CookieJar::parse("user_pkey=PK_B; heybox_id=222"), &["avatar=https://a/2.jpg; Path=/".into()]);
+    // 纯合并函数不偷偷落盘：磁盘仍是旧账号 A 直到统一 save_store
+    assert_eq!(load_store(&home).get("user_pkey"), Some("PK_A"));
+    save_store(&home, &merged, None).unwrap();
     for j in [&merged, &load_store(&home)] {
         assert_eq!(j.get("user_pkey"), Some("PK_B"));
         assert_eq!(j.get("heybox_id"), Some("222"));

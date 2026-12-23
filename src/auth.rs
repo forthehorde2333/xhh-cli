@@ -200,6 +200,7 @@ pub async fn restore_login_envelope(client: &Client) -> Result<(serde_json::Valu
     client.request_raw("GET", "/account/restore_login", &[], None).await
 }
 
+/// 纯合并函数：清除磁盘旧账号 9 个登录键、保留风控 cookie，合并新会话；落盘由 finalize_login_session 统一执行一次。
 pub fn merge_login_session_fresh(home: &Path, base_jar: &CookieJar, set_cookies: &[String]) -> CookieJar {
     let mut merged = load_store(home);
     for k in LOGIN_COOKIE_NAMES {
@@ -209,44 +210,36 @@ pub fn merge_login_session_fresh(home: &Path, base_jar: &CookieJar, set_cookies:
     for sc in set_cookies {
         merged.absorb_set_cookie(sc);
     }
-    let _ = save_store(home, &merged, None);
     merged
 }
 
-pub fn merge_set_cookies_and_persist(home: &Path, jar: &CookieJar, set_cookies: &[String]) -> CookieJar {
-    merge_login_session_fresh(home, jar, set_cookies)
-}
-
 pub async fn finalize_login_session(client: &Client, home: &Path, base_jar: &CookieJar, fallback_profile: &serde_json::Value) -> (CookieJar, serde_json::Value) {
-    {
-        let home = home.to_path_buf();
-        let base = base_jar.clone();
-        let fb = fallback_profile.clone();
-        let c = Client::with_cookie_and_base_url(Some(base.to_header()), &client.base_url);
-        match restore_login_envelope(&c).await {
-            Ok((env, sc)) => {
-                let mut merged = merge_login_session_fresh(&home, &base, &sc);
-                let res = envelope_result(env.clone()).unwrap_or(fb.clone());
-                let hbid = res.get("heybox_id").or_else(|| res.get("profile").and_then(|p| p.get("heybox_id"))).or_else(|| res.get("account_detail").and_then(|d| d.get("userid"))).or_else(|| fb.get("profile").and_then(|p| p.get("heybox_id"))).or_else(|| fb.get("heybox_id")).map(|v| match v {
-                    serde_json::Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                }).unwrap_or_default();
-                if !hbid.is_empty() {
-                    merged.set("heybox_id", &hbid);
-                    merged.set("user_heybox_id", &hbid);
-                }
-                if let Some(nick) = res.get("nickname").or_else(|| res.get("profile").and_then(|p| p.get("nickname"))).and_then(|n| n.as_str()) {
-                    merged.set("nickname", nick);
-                }
-                let _ = save_store(&home, &merged, None);
-                (merged, res)
+    let base = base_jar.clone();
+    let fb = fallback_profile.clone();
+    let c = Client::with_cookie_and_base_url(Some(base.to_header()), &client.base_url);
+    let (merged, res) = match restore_login_envelope(&c).await {
+        Ok((env, sc)) => {
+            let mut merged = merge_login_session_fresh(home, &base, &sc);
+            let res = envelope_result(env).unwrap_or(fb.clone());
+            let hbid = res.get("heybox_id").or_else(|| res.get("profile").and_then(|p| p.get("heybox_id"))).or_else(|| res.get("account_detail").and_then(|d| d.get("userid"))).or_else(|| fb.get("profile").and_then(|p| p.get("heybox_id"))).or_else(|| fb.get("heybox_id")).map(|v| match v {
+                serde_json::Value::String(s) => s.clone(),
+                other => other.to_string(),
+            }).unwrap_or_default();
+            if !hbid.is_empty() {
+                merged.set("heybox_id", &hbid);
+                merged.set("user_heybox_id", &hbid);
             }
-            Err(_) => {
-                let merged = merge_login_session_fresh(&home, &base, &[]);
-                (merged, fb)
+            if let Some(nick) = res.get("nickname").or_else(|| res.get("profile").and_then(|p| p.get("nickname"))).and_then(|n| n.as_str()) {
+                merged.set("nickname", nick);
             }
+            (merged, res)
         }
+        Err(_) => (merge_login_session_fresh(home, &base, &[]), fb),
+    };
+    if let Err(e) = save_store(home, &merged, None) {
+        eprintln!("警告：登录 cookie 写盘失败：{}", e);
     }
+    (merged, res)
 }
 
 pub async fn sms_send(client: &Client, phone_raw: &str) -> Result<(), ClientError> {
@@ -548,7 +541,7 @@ pub fn run_cdp_collect(ws_url: &str, target_url: &str, max_polls: usize, poll_de
     cdp.call("Network.enable", serde_json::json!({}), Some(&session_id))?;
     cdp.call("Page.navigate", serde_json::json!({ "url": target_url }), Some(&session_id))?;
 
-    let mut delay = std::time::Duration::from_millis(150).min(poll_delay);
+    let mut delay = std::time::Duration::from_millis(200).min(poll_delay);
     for _ in 0..max_polls {
         let res = cdp.call("Network.getAllCookies", serde_json::json!({}), Some(&session_id))?;
         let jar = filter_xhh_cookies(&res);
