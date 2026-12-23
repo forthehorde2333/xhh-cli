@@ -322,7 +322,7 @@ fn mask_xml_secrets(s: &str) -> String {
                 pos = close_gt;
             } else {
                 let rest = &cur[open_end..];
-                let end_off = rest.find(|c| c == '<' || c == '\n').unwrap_or(rest.len());
+                let end_off = rest.find(['<', '\n']).unwrap_or(rest.len());
                 out.push_str("<redacted>");
                 pos = open_end + end_off;
             }

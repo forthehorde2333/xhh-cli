@@ -132,8 +132,7 @@ fn merge_risk_token_never_writes_or_overrides_any_login_key() {
     tj.set("extra_risk", "R");
 
     let mut local1 = CookieJar::default();
-    for (i, k) in LOGIN_COOKIE_NAMES.iter().enumerate().take(4) {
-        let _ = i;
+    for k in LOGIN_COOKIE_NAMES.iter().take(4) {
         local1.set(k, "GOOD");
     }
     merge_risk_token_preserving_login(&mut local1, &tj);

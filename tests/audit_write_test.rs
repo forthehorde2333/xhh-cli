@@ -11,7 +11,7 @@ fn tmp_home(tag: &str) -> PathBuf {
     std::fs::write(home_bin(&p).join("cookies.json"), serde_json::json!({"cookie":"user_pkey=PK_WRITE_TEST","pkey":"PK_WRITE_TEST"}).to_string()).unwrap();
     p
 }
-fn home_bin(p: &PathBuf) -> PathBuf { p.join("bin") }
+fn home_bin(p: &std::path::Path) -> PathBuf { p.join("bin") }
 
 fn run_cli(home: &PathBuf, base: &str, args: &[&str]) -> (i32, String, String) {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_xhh-cli"))
