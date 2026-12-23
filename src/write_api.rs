@@ -15,6 +15,12 @@ impl std::fmt::Display for UploadError {
 }
 impl UploadError {
     pub fn is_captcha(&self) -> bool { matches!(self, UploadError::Client(ClientError::CaptchaRequired(_))) }
+    pub fn exit_code(&self) -> u32 {
+        match self {
+            UploadError::Client(e) => e.exit_code(),
+            UploadError::Local(_) => 2,
+        }
+    }
 }
 impl From<String> for UploadError {
     fn from(s: String) -> Self { UploadError::Local(s) }
@@ -406,4 +412,14 @@ pub fn coin_form(link_id: &str, award: bool) -> Result<Vec<(String, String)>, St
         ("award_type".to_string(), if award { "1".into() } else { "0".into() }),
         ("target".to_string(), "heybox_app".to_string()),
     ])
+}
+
+pub async fn rehost_external_image(client: &Client, url: &str) -> Result<String, UploadError> {
+    let form = vec![("url".to_string(), url.to_string())];
+    let res = client.post_form("/bbs/app/api/qcloud/cos/copy/image/by/url", &[], &form).await?;
+    let u = res.get("url").and_then(|v| v.as_str())
+        .or_else(|| res.get("preview_url").and_then(|v| v.as_str()))
+        .or_else(|| res.get("preview_urls").and_then(|v| v.as_array()).and_then(|a| a.first()).and_then(|x| x.as_str()))
+        .ok_or_else(|| UploadError::Local("外链转存接口未返回图片 URL".to_string()))?;
+    Ok(u.to_string())
 }

@@ -45,3 +45,15 @@ pub async fn comments(
     let (v, _) = client.request_raw("GET", COMMENTS_ENDPOINT, &params_owned, None).await?;
     parse_comments_value(&v).map_err(crate::client::ClientError::from)
 }
+pub async fn fetch_link_tree_value(client: &Client, link_id: &str, limit: u32) -> Result<serde_json::Value, crate::client::ClientError> {
+    let params = vec![
+        ("link_id".to_string(), link_id.to_string()),
+        ("page".to_string(), "1".to_string()),
+        ("index".to_string(), "1".to_string()),
+        ("limit".to_string(), limit.to_string()),
+        ("is_first".to_string(), "1".to_string()),
+        ("sort_filter".to_string(), String::new()),
+    ];
+    let (v, _) = client.request_raw("GET", COMMENTS_ENDPOINT, &params, None).await?;
+    crate::client::envelope_result(v)
+}

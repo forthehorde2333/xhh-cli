@@ -1,0 +1,139 @@
+mod common;
+use common::spawn_mock;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use xhh_cli::post_content::{extract_link_id, parse_post_content};
+
+fn tmp_home(tag: &str, with_login: bool) -> PathBuf {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let p = std::env::temp_dir().join(format!("xhh-read-{}-{}-{}", tag, std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(p.join("bin")).unwrap();
+    if with_login {
+        std::fs::write(p.join("bin/cookies.json"), serde_json::json!({"cookie":"user_pkey=PK_R","pkey":"PK_R"}).to_string()).unwrap();
+    }
+    p
+}
+fn run_cli(home: &PathBuf, base: &str, args: &[&str]) -> (i32, String, String) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_xhh-cli"))
+        .env("XHH_HOME", home).env("XHH_API_BASE_URL", base)
+        .args(args).output().unwrap();
+    (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+}
+
+#[test]
+fn parse_link_id_input_variants() {
+    assert_eq!(extract_link_id("12345").unwrap(), "12345");
+    assert_eq!(extract_link_id("https://www.xiaoheihe.cn/app/bbs/link/12345").unwrap(), "12345");
+    assert_eq!(extract_link_id("https://www.xiaoheihe.cn/app/bbs/link/12345?from=share").unwrap(), "12345");
+    assert!(extract_link_id("abc").is_err());
+    assert!(extract_link_id("").is_err());
+    assert!(extract_link_id("-1").is_err());
+}
+
+#[test]
+fn parse_post_content_html_and_blocks_and_video() {
+    let l1 = serde_json::json!({"linkid":123,"text":"<p>第一段<br>第二行<img src='https://img/a.jpg' data-original='https://img/a_orig.jpg'></p>","create_at":1704067200});
+    let p1 = parse_post_content(&l1, "123");
+    assert_eq!(p1.kind, "image");
+    assert!(p1.text.contains("第一段") && p1.text.contains("第二行") && !p1.text.contains("<p>"));
+    assert_eq!(p1.images[0].url, "https://img/a_orig.jpg");
+
+    let l2 = serde_json::json!({"linkid":124,"text":r#"[{"type":"text","text":"开头"},{"type":"html","text":"<p>中段</p>"},{"type":"img","url":"https://img/b.png","width":800,"height":600},{"type":"img","url":"https://img/b.png","width":800,"height":600}]"#});
+    let p2 = parse_post_content(&l2, "124");
+    assert!(p2.text.contains("开头") && p2.text.contains("中段"));
+    assert_eq!(p2.images.len(), 1);
+    assert_eq!(p2.images[0].width, Some(800));
+    assert_eq!(p2.images[0].height, Some(600));
+
+    let l3 = serde_json::json!({"text":"hello"});
+    assert_eq!(parse_post_content(&l3, "1").kind, "text");
+    let l4 = serde_json::json!({"text":"v","has_video":1,"video_url":"https://v/x.mp4"});
+    let p4 = parse_post_content(&l4, "1");
+    assert_eq!(p4.kind, "video");
+    assert!(p4.video.is_some());
+
+    let l5 = serde_json::json!({"text":"","imgs":["u1","u2"]});
+    let p5 = parse_post_content(&l5, "1");
+    assert_eq!(p5.kind, "image");
+    assert_eq!(p5.images.len(), 2);
+}
+
+#[test]
+fn cli_read_json_human_and_errors() {
+    let srv = spawn_mock(|_, _| (200, vec![], r#"{"status":"ok","result":{"link":{"linkid":987654,"title":"标题","text":"<p>正文A</p><p>正文B</p><img src='https://img/x.jpg'>","create_at":1704067200},"comments":[],"total_floor_num":0}}"#.to_string()));
+    let h = tmp_home("r1", false);
+    let (code, out, _) = run_cli(&h, &srv.base_url, &["read", "987654", "--json"]);
+    assert_eq!(code, 0, "{}", out);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["link_id"], "987654");
+    assert_eq!(v["kind"], "image");
+    assert!(v.get("create_at").is_some());
+
+    let (c2, o2, _) = run_cli(&h, &srv.base_url, &["read", "https://www.xiaoheihe.cn/app/bbs/link/987654"]);
+    assert_eq!(c2, 0, "{}", o2);
+    assert!(o2.contains("正文A") && o2.contains("https://img/x.jpg"));
+    assert!(!o2.contains("└"));
+
+    assert_eq!(run_cli(&h, &srv.base_url, &["read", "abc"]).0, 2);
+
+    let cap = spawn_mock(|_, _| (200, vec![], r#"{"status":"show_captcha"}"#.to_string()));
+    assert_eq!(run_cli(&h, &cap.base_url, &["read", "987654"]).0, 5);
+}
+
+#[test]
+fn cli_search_with_comments_anon_limit_error_skip_and_captcha_partial() {
+    let search_body = r#"{"status":"ok","result":{"items":[{"type":"link","info":{"linkid":101,"title":"T1"}},{"type":"link","info":{"linkid":102,"title":"T2"}},{"type":"link","info":{"linkid":103,"title":"T3"}},{"type":"link","info":{"linkid":104,"title":"T4"}},{"type":"link","info":{"linkid":105,"title":"T5"}},{"type":"link","info":{"linkid":106,"title":"T6"}}],"total":6,"link_ids":[101,102,103,104,105,106],"game_ids":[],"user_ids":[]}}"#;
+    // 构造真实 search 能解析的结构
+    let srv = spawn_mock(move |_, req| {
+        if req.path == "/bbs/app/api/general/search/v1" {
+            (200, vec![], r#"{"status":"ok","result":{"items":[{"type":"link","info":{"linkid":101,"title":"T1","description":"d"}},{"type":"link","info":{"linkid":102,"title":"T2","description":"d"}},{"type":"link","info":{"linkid":103,"title":"T3","description":"d"}},{"type":"link","info":{"linkid":104,"title":"T4","description":"d"}},{"type":"link","info":{"linkid":105,"title":"T5","description":"d"}},{"type":"link","info":{"linkid":106,"title":"T6","description":"d"}}],"total":6}}"#.to_string())
+        } else {
+            let lid = req.query_param("link_id").unwrap_or_default();
+            if lid == "102" { return (200, vec![], r#"{"status":"error","msg":"帖子已删"}"#.to_string()); }
+            (200, vec![], r#"{"status":"ok","result":{"link":{"linkid":1},"comments":[{"commentid":1,"content":"楼中楼评论","comment_ids":[],"sub_comments":[]}],"total_floor_num":1,"total_page":1}}"#.to_string())
+        }
+    });
+    let _ = search_body;
+    let h = tmp_home("swc_anon", false);
+    let (code, out, _) = run_cli(&h, &srv.base_url, &["search", "游戏", "--type", "link", "--with-comments", "--comment-top", "2", "--json"]);
+    assert_eq!(code, 0, "{}", out);
+    assert_eq!(srv.call_count(), 1 + 3, "anon should fetch at most 3 comment trees");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(v["items"][0].get("top_comments").is_some() && v["items"][0]["top_comments"].as_array().unwrap().len() <= 2);
+    assert!(v["items"][1].get("comments_error").is_some(), "item 102 should carry comments_error: {}", v["items"][1]);
+    // 不带 --with-comments 不含 top_comments 键
+    let (_, out_plain, _) = run_cli(&h, &srv.base_url, &["search", "游戏", "--type", "link", "--json"]);
+    assert!(!out_plain.contains("top_comments"));
+
+    // 登录态最多 5 帖
+    let srv2 = spawn_mock(move |_, req| {
+        if req.path == "/bbs/app/api/general/search/v1" {
+            (200, vec![], r#"{"status":"ok","result":{"items":[{"type":"link","info":{"linkid":101,"title":"T1"}},{"type":"link","info":{"linkid":102,"title":"T2"}},{"type":"link","info":{"linkid":103,"title":"T3"}},{"type":"link","info":{"linkid":104,"title":"T4"}},{"type":"link","info":{"linkid":105,"title":"T5"}},{"type":"link","info":{"linkid":106,"title":"T6"}}],"total":6}}"#.to_string())
+        } else {
+            (200, vec![], r#"{"status":"ok","result":{"link":{"linkid":1},"comments":[],"total_floor_num":0,"total_page":1}}"#.to_string())
+        }
+    });
+    let h2 = tmp_home("swc_login", true);
+    let (c2, _, _) = run_cli(&h2, &srv2.base_url, &["search", "游戏", "--with-comments", "--json"]);
+    assert_eq!(c2, 0);
+    assert_eq!(srv2.call_count(), 1 + 5, "logged in should fetch at most 5 trees");
+
+    // 第 2 帖 show_captcha 立即停止
+    let srv3 = spawn_mock(move |_, req| {
+        if req.path == "/bbs/app/api/general/search/v1" {
+            (200, vec![], r#"{"status":"ok","result":{"items":[{"type":"link","info":{"linkid":101,"title":"T1"}},{"type":"link","info":{"linkid":102,"title":"T2"}},{"type":"link","info":{"linkid":103,"title":"T3"}}],"total":3}}"#.to_string())
+        } else {
+            let lid = req.query_param("link_id").unwrap_or_default();
+            if lid == "102" { (200, vec![], r#"{"status":"show_captcha"}"#.to_string()) }
+            else { (200, vec![], r#"{"status":"ok","result":{"link":{"linkid":1},"comments":[],"total_floor_num":0,"total_page":1}}"#.to_string()) }
+        }
+    });
+    let h3 = tmp_home("swc_cap", true);
+    let (c3, o3, e3) = run_cli(&h3, &srv3.base_url, &["search", "游戏", "--with-comments", "--json"]);
+    assert_eq!(c3, 5, "{} {}", o3, e3);
+    assert_eq!(srv3.call_count(), 1 + 2, "must stop after 2nd link tree hit captcha");
+    let pv: serde_json::Value = serde_json::from_str(&o3).unwrap();
+    assert_eq!(pv["partial"], true);
+}

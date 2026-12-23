@@ -117,7 +117,8 @@ xhh-cli search "艾尔登法环" --type link --limit 5 --json
 | 1 | 业务失败 / 网络或落盘失败 / 未登录执行需登录操作 |
 | 2 | 命令行参数错误 |
 | 4 | 搜索无结果，或扫码超时、被取消、二维码失效 |
-| 5 | 触发验证码风控（`show_captcha`）：请先运行 `xhh-cli login token` 或重新登录 |
+| 5 | 触发验证码风控（`show_captcha`）：请先运行 `xhh-cli login token` 或到网页手动过滑块，冷却 3–10 分钟后再试 |
+| 6 | 触发频率限制（HTTP 429 / 频控文案）或触发工具内跨进程写冷却保护：冷却 3–10 分钟后再试，**切勿自动重试** |
 
 ## 输出结构
 
@@ -139,11 +140,40 @@ $XHH_HOME/comments-<link_id>-<YYYYMMDD-HHMMSS>/
 `results.json` 顶层字段：`query`、`type`、`total`、`items`（帖子）、`games`（游戏）、`users`（用户）。`total` 是本次响应解析出的条数（接口不返回全局总数，分页请用 `--offset`）。
 `comments.json` 顶层字段：`link_id`、`title`、`total_floor_num`、`total_page`、`comments`（每项含 `sub_comments`）、`errors`（无法解析的评论项，不影响其余项）。
 
+## 扩展命令（A/B/C/D）与风控保护
+
+### 只读查询（无需 `--yes`，部分需登录）
+- **`read <link_id或帖子URL> [--with-comments] [--comment-top N]`**：读取帖子正文与图片/视频列表（走 `/bbs/app/link/tree`，支持 ID 或分享 URL），输出标题、作者、userid、正文、图片、视频、点赞/评论/阅读量、分享链接等字段并自动落盘到 `$XHH_HOME/read-<link_id>-<时间戳>/post.json`；加 `--with-comments` 会附带热门评论摘要。触发风控退出码 5。
+- **`search "<关键词>" --with-comments [--comment-top N]`**：搜完帖子自动串行拉取每条帖子的热门评论摘要；登录态最多拉前 5 帖，匿名态最多 3 帖并打印风控警告。拉取间隔遵循节流器，非风控失败写入该帖的 `comments_error` 继续；**一旦遇到退出码 5（验证码）或 6（限频）立即停止**，已抓到的部分结果在 `--json` 下带 `partial: true` 输出并退出 5/6。
+- **`games [--offset N] [--limit N]`**：读取**本人登录账号**游戏库（需已登录含 `user_pkey`，未登录退出码 1 且不发网络请求）。
+- **`review <appid>`**（或 `review --game <appid>`）：读取指定游戏的玩家评测列表（只读，无需 `--yes`）。
+- **`game-detail <appid>`**：查询游戏详情。
+
+### Markdown 富文本发帖（默认仍是纯文本发帖）
+- **`md-render --file a.md [--json]`**：纯本地把 Markdown 渲染成 HTML 和图片清单，**零网络、不登录、不上传图片**，用于发帖前预览效果。
+- **`post --title "标题" --text "正文" [--markdown] [--img ...]` 或 `post --title "标题" --md-file a.md [--img ...]`**：
+  - `--md-file a.md` 从 Markdown 文件读正文；`--markdown` 是布尔开关，表示把 `--text` 的内容按 Markdown 解析（如 `post --title "T" --text "含 ![a](x.png) 的正文" --markdown`）。**`--text`（未加 `--markdown`）与 `--md-file` 二选一，同时给或都不给退出码 2**。不加 `--markdown`/`--md-file` 时原纯文本 `post` 行为 100% 不变。
+  - 本地 Markdown 图片（相对路径/绝对路径）在 **加 `--yes` 实发时**自动上传小黑盒图床并替换为图床 URL；代码块（``` 围栏）内的 `![...](...)` **不会**被误识别为图片。
+  - 外链图片（`http(s)://...`）默认保留原 URL 嵌入；加 `--rehost-external`（仅实发时生效）才会转存到小黑盒图床。
+  - 仅支持受限 Markdown（标题、段落、粗体/斜体、链接、图片、列表、引用、代码块、分割线），内联 HTML 会被转义防注入。
+
+### MCP stdio Server（接入 Claude/Cursor 等客户端）
+- 启动命令：`xhh-cli mcp`（默认只暴露 **8 个只读工具**：`search`、`comments`、`read`、`games`、`review`、`game_detail`、`login_status`、`md_render`）。
+- 加 `--allow-write` 才额外暴露 8 个写工具（`comment`、`like`、`fav`、`like_comment`、`post_markdown`、`upload`、`vote`、`coin`），**但写工具 schema 不含 `yes` 参数，一律只返回 `dry_run: true` 预览结果，绝不通过 MCP 实发写请求**（防止 Agent 失控直接发帖/评论）。
+- `--read-only` 强制只读（即使同时传 `--allow-write`）。协议为换行分隔 JSON-RPC 2.0，EOF（stdin 关闭）时退出码 0。
+
+### 风控与频率保护规则（全局生效）
+- **GET 重试收紧**：仅网络超时或 HTTP 502/503/504 自动重试 1 次（间隔 800ms）；HTTP 429、4xx、500 普通错误一律**不重试**；任何 `show_captcha` 一律立即返回退出码 5。
+- **进程内节流**：真实外发请求默认最小间隔 400ms，搜索和 `/bbs/app/link/tree` 最小间隔 1000ms（本地 `127.0.0.1` 测试端点自动豁免）。
+- **跨进程写冷却**：写评论/点赞/收藏/投票/投币默认**最小间隔 8 秒**，发帖 `link/post` **最小间隔 60 秒**（独立计时）。冷却截止时间记录在 `$XHH_HOME/bin/.rate-state.json`（**只存时间戳，不含 cookie/个人信息**）。冷却期内加 `--yes` 实发会被本地拦截并返回**退出码 6**（**0 网络请求发出**）；**不加 `--yes` 的预览不受冷却限制**。可用 `XHH_WRITE_INTERVAL_SECS` 调大间隔（最低 2 秒）。
+- **MCP 熔断**：MCP 进程内一旦遇到 `show_captcha` 或 429，自动熔断 3 分钟（连续触发延长至 10 分钟），期间除 `md_render`/`login_status` 外的工具直接报错并提示冷却剩余时间，**不向服务器发出任何网络请求**。
+- **处置 SOP**：遇到退出码 5 或 6 → **停止一切自动重试** → 冷却 3–10 分钟 → 必要时运行 `xhh-cli login token` 或网页过滑块 → 先跑 `login status` 确认正常。
+
 ## 已知边界
 
-- **匿名可用**：搜索和评论不需要登录；帖子完整正文接口 `/bbs/app/api/share/data` 需要 `x_xhh_tokenid`（登录态），本工具不覆盖。
-- **详情不覆盖**：`/bbs/web/link/detail` 返回「请使用 APP 查看」，本工具只取搜索结果里的标题/摘要/作者/图片列表。
-- **视频不覆盖**：只处理图文帖和评论，不解析视频内容。
+- **匿名可用**：搜索和评论不需要登录；帖子完整正文可用 `xhh-cli read <link_id>` 获取（公开帖匿名可读）。
+- **帖子详情接口**：网页版 `/bbs/web/link/detail` 返回「请使用 APP 查看」，正文读取请用 `read`（走 `link/tree`）。
+- **视频**：`read` 会输出帖子附带的视频信息字段，不下载/转码视频流。
 - **搜索无结果**：接口可能对无意义词返回模糊匹配结果，此时按有结果处理；真正 0 条时退出码为 4。
 - **字段容错**：接口返回的 `hashtags` 可能是字符串数组或对象数组，`price` 可能是字符串或对象，解析层都做了兼容。
 - **公共参数**：请求里的 `heybox_id=36331242`、`imei=58dcf9f48bba35a0` 是从公开参考实现抄来的固定占位值，不是任何人的账号信息。

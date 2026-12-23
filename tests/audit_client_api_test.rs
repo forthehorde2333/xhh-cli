@@ -34,16 +34,16 @@ async fn p_captcha_always_maps_to_exit_5_and_no_retry() {
 }
 
 #[tokio::test]
-async fn html_4xx_is_not_retried_but_5xx_is() {
+async fn html_4xx_is_not_retried_but_503_is() {
     let srv403 = spawn_mock(|_, _| (403, vec![("Content-Type".to_string(), "text/html".to_string())], "<html>Forbidden</html>".to_string()));
     let c1 = Client::with_cookie_and_base_url(None, &srv403.base_url);
     assert!(c1.request_raw("GET", "/a", &[], None).await.is_err());
     assert_eq!(srv403.call_count(), 1, "HTML 403 must not retry");
 
-    let srv500 = spawn_mock(|_, _| (500, vec![], "Internal Server Error".to_string()));
+    let srv500 = spawn_mock(|_, _| (503, vec![], "Service Unavailable".to_string()));
     let c2 = Client::with_cookie_and_base_url(None, &srv500.base_url);
     assert!(c2.request_raw("GET", "/a", &[], None).await.is_err());
-    assert_eq!(srv500.call_count(), 2, "HTTP 500 GET should retry once");
+    assert_eq!(srv500.call_count(), 2, "HTTP 503 GET should retry once");
     let before_post = srv500.call_count();
     assert!(c2.request_raw("POST", "/p", &[], Some(&[])).await.is_err());
     assert_eq!(srv500.call_count() - before_post, 1, "POST must not retry on 500");

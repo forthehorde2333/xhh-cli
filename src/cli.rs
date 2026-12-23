@@ -11,7 +11,13 @@ pub enum Command {
     Vote { link_id: String, options: String, yes: bool, json: bool },
     Coin { link_id: String, undo: bool, yes: bool, json: bool },
     Limits { json: bool },
-    Post { title: String, text: String, topics: Vec<String>, imgs: Vec<std::path::PathBuf>, yes: bool, json: bool },
+    Games { offset: u32, limit: u32, json: bool },
+    Review { appid: String, limit: u32, offset: u32, json: bool },
+    GameDetail { appid: String, json: bool },
+    Read { link_id: String, with_comments: bool, comment_top: u32, json: bool },
+    MdRender { file: std::path::PathBuf, json: bool },
+    Mcp { allow_write: bool, max_writes: usize },
+    Post { title: String, text: Option<String>, md_file: Option<std::path::PathBuf>, markdown: bool, rehost_external: bool, topics: Vec<String>, imgs: Vec<std::path::PathBuf>, yes: bool, json: bool },
     Upload { paths: Vec<std::path::PathBuf>, yes: bool, json: bool },
     Search {
         q: String,
@@ -21,6 +27,8 @@ pub enum Command {
         sort_filter: String,
         time_range: String,
         json: bool,
+        with_comments: bool,
+        comment_top: u32,
     },
     Comments {
         link_id: String,
@@ -255,6 +263,130 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
         _ => {}
     }
     match args[0].as_str() {
+        "games" => {
+            let mut limit: u32 = 20;
+            let mut offset: u32 = 0;
+            let mut json = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--limit" => { i += 1; limit = parse_u32("--limit", args.get(i))?; }
+                    "--offset" => { i += 1; offset = parse_u32("--offset", args.get(i))?; }
+                    "--json" => json = true,
+                    other => return Err(err(&format!("未知参数 {}", other))),
+                }
+                i += 1;
+            }
+            Ok(Command::Games { offset, limit: limit.min(50), json })
+        }
+        "review" => {
+            let mut pos_appid: Option<String> = None;
+            let mut flag_appid: Option<String> = None;
+            let mut limit: u32 = 20;
+            let mut offset: u32 = 0;
+            let mut json = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--game" => {
+                        i += 1;
+                        let v = args.get(i).ok_or_else(|| err("--game 缺少参数值"))?;
+                        if v.starts_with("--") { return Err(err("--game 缺少参数值")); }
+                        flag_appid = Some(v.clone());
+                    }
+                    "--limit" => { i += 1; limit = parse_u32("--limit", args.get(i))?; }
+                    "--offset" => { i += 1; offset = parse_u32("--offset", args.get(i))?; }
+                    "--json" => json = true,
+                    other if other.starts_with("--") => return Err(err(&format!("未知参数 {}", other))),
+                    other => {
+                        if pos_appid.is_none() { pos_appid = Some(other.to_string()); }
+                        else { return Err(err(&format!("多余参数 {}", other))); }
+                    }
+                }
+                i += 1;
+            }
+            if pos_appid.is_some() && flag_appid.is_some() {
+                return Err(err("review 的位置参数 appid 与 --game 不能同时传入"));
+            }
+            let appid = pos_appid.or(flag_appid).ok_or_else(|| err("review 需要 <appid> 或 --game <appid>"))?;
+            if appid.is_empty() || !appid.chars().all(|c| c.is_ascii_digit()) {
+                return Err(err(&format!("appid 必须为非空纯数字，收到 {}", appid)));
+            }
+            Ok(Command::Review { appid, limit: limit.min(50), offset, json })
+        }
+        "mcp" => {
+            let mut allow_write = false;
+            let mut read_only = false;
+            let mut max_writes: usize = 20;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--allow-write" => allow_write = true,
+                    "--read-only" => read_only = true,
+                    "--max-writes" => { i += 1; max_writes = parse_u32("--max-writes", args.get(i))? as usize; }
+                    other => return Err(err(&format!("未知参数 {}", other))),
+                }
+                i += 1;
+            }
+            Ok(Command::Mcp { allow_write: allow_write && !read_only, max_writes })
+        }
+        "md-render" => {
+            let mut file: Option<std::path::PathBuf> = None;
+            let mut json = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--file" => { i += 1; file = Some(std::path::PathBuf::from(args.get(i).ok_or_else(|| err("--file 缺少路径"))?)); }
+                    "--json" => json = true,
+                    other => return Err(err(&format!("未知参数 {}", other))),
+                }
+                i += 1;
+            }
+            let file = file.ok_or_else(|| err("md-render 需要 --file <markdown 文件>"))?;
+            Ok(Command::MdRender { file, json })
+        }
+        "read" => {
+            let mut input: Option<String> = None;
+            let mut with_comments = false;
+            let mut comment_top: u32 = 3;
+            let mut json = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--with-comments" => with_comments = true,
+                    "--comment-top" => { i += 1; comment_top = parse_u32("--comment-top", args.get(i))?.clamp(1, 5); }
+                    "--json" => json = true,
+                    other if other.starts_with("--") => return Err(err(&format!("未知参数 {}", other))),
+                    other => {
+                        if input.is_none() { input = Some(other.to_string()); }
+                        else { return Err(err(&format!("多余参数 {}", other))); }
+                    }
+                }
+                i += 1;
+            }
+            let input = input.ok_or_else(|| err("read 需要 <link_id 或分享链接>"))?;
+            let link_id = crate::post_content::extract_link_id(&input).map_err(|e| err(&e))?;
+            Ok(Command::Read { link_id, with_comments, comment_top, json })
+        }
+        "game-detail" => {
+            let mut appid: Option<String> = None;
+            let mut json = false;
+            for a in &args[1..] {
+                match a.as_str() {
+                    "--json" => json = true,
+                    other if other.starts_with("--") => return Err(err(&format!("未知参数 {}", other))),
+                    other => {
+                        if appid.is_none() { appid = Some(other.to_string()); }
+                        else { return Err(err(&format!("多余参数 {}", other))); }
+                    }
+                }
+            }
+            let appid = appid.ok_or_else(|| err("game-detail 需要 <appid>"))?;
+            if appid.is_empty() || !appid.chars().all(|c| c.is_ascii_digit()) {
+                return Err(err(&format!("appid 必须为非空纯数字，收到 {}", appid)));
+            }
+            Ok(Command::GameDetail { appid, json })
+        }
         "search" => {
             let mut q: Option<String> = None;
             let mut search_type = "link".to_string();
@@ -263,6 +395,8 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
             let mut sort_filter = String::new();
             let mut time_range = String::new();
             let mut json = false;
+            let mut with_comments = false;
+            let mut comment_top: u32 = 3;
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
@@ -287,6 +421,8 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
                         time_range = v.clone();
                     }
                     "--json" => json = true,
+                    "--with-comments" => with_comments = true,
+                    "--comment-top" => { i += 1; comment_top = parse_u32("--comment-top", args.get(i))?.clamp(1, 5); },
                     other if other.starts_with("--") => return Err(err(&format!("未知参数 {}", other))),
                     other => {
                         if q.is_none() { q = Some(other.to_string()); }
@@ -296,7 +432,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
                 i += 1;
             }
             let q = q.ok_or_else(|| err(&format!("search 需要 <关键词>\n\n{}", USAGE)))?;
-            Ok(Command::Search { q, search_type, limit, offset, sort_filter, time_range, json })
+            Ok(Command::Search { q, search_type, limit, offset, sort_filter, time_range, json, with_comments, comment_top })
         }
         "comments" => {
             let mut link_id: Option<String> = None;
@@ -357,6 +493,9 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
             let mut text: Option<String> = None;
             let mut topics: Vec<String> = Vec::new();
             let mut imgs: Vec<std::path::PathBuf> = Vec::new();
+            let mut md_file: Option<std::path::PathBuf> = None;
+            let mut markdown = false;
+            let mut rehost_external = false;
             let mut yes = false;
             let mut json = false;
             let mut i = 1;
@@ -364,6 +503,9 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
                 match args[i].as_str() {
                     "--title" => { i += 1; title = Some(args.get(i).ok_or_else(|| err("--title 缺少值"))?.clone()); }
                     "--text" => { i += 1; text = Some(args.get(i).ok_or_else(|| err("--text 缺少值"))?.clone()); }
+                    "--markdown" => markdown = true,
+                    "--rehost-external" => rehost_external = true,
+                    "--md-file" => { i += 1; md_file = Some(std::path::PathBuf::from(args.get(i).ok_or_else(|| err("--md-file 缺少值"))?)); }
                     "--topic" => { i += 1; topics.push(args.get(i).ok_or_else(|| err("--topic 缺少值"))?.clone()); }
                     "--img" => { i += 1; imgs.push(std::path::PathBuf::from(args.get(i).ok_or_else(|| err("--img 缺少值"))?)); }
                     "--link-tag" => return Err(err("link_tag 已固定为 27（社区），不支持 --link-tag 自定义")),
@@ -374,8 +516,10 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
                 i += 1;
             }
             let title = title.ok_or_else(|| err("post 需要 --title"))?;
-            let text = text.ok_or_else(|| err("post 需要 --text"))?;
-            Ok(Command::Post { title, text, topics, imgs, yes, json })
+            if text.is_some() == md_file.is_some() {
+                return Err(err("--text 与 --md-file 必须且只能提供一个"));
+            }
+            Ok(Command::Post { title, text, md_file, markdown, rehost_external, topics, imgs, yes, json })
         }
         "vote" => {
             let mut link_id: Option<String> = None;

@@ -1,0 +1,166 @@
+mod common;
+use common::spawn_mock;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use xhh_cli::md_post::*;
+
+fn tmp_dir(tag: &str) -> PathBuf {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let p = std::env::temp_dir().join(format!("xhh-md-{}-{}-{}", tag, std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(p.join("bin")).unwrap();
+    p
+}
+fn make_png(path: &Path) -> Vec<u8> {
+    // 最小 PNG 头 24 字节（image_dimensions 读取 IHDR 宽高）
+    let mut b = vec![137,80,78,71,13,10,26,10, 0,0,0,13, 73,72,68,82];
+    b.extend_from_slice(&10u32.to_be_bytes()); b.extend_from_slice(&20u32.to_be_bytes());
+    b.extend_from_slice(&[8,6,0,0,0,0,0,0,0]);
+    std::fs::write(path, &b).unwrap();
+    b
+}
+fn run_cli(home: &Path, base: &str, args: &[&str]) -> (i32, String, String) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_xhh-cli"))
+        .env("XHH_HOME", home).env("XHH_API_BASE_URL", base)
+        .env("XHH_COS_BASE_URL_OVERRIDE", base).args(args).output().unwrap();
+    (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+}
+
+#[test]
+fn markdown_blocks_and_inline_rules() {
+    let dir = tmp_dir("blocks");
+    let md = "# 标题\n\n第一行\n第二行\n\n> 引用\n\n- a\n- b\n\n###### h6\n\n```\n**not bold** ![x](missing.png)\n```\n\n**粗** *斜* `code` [链接](https://a.com) [坏链接](javascript:alert(1)) <script>&\"";
+    let r = render_markdown(md, &dir);
+    assert!(r.html.contains("<h1>标题</h1>"), "{}", r.html);
+    assert!(r.html.contains("<h6>h6</h6>"));
+    assert!(r.html.contains("<p>第一行<br>第二行</p>"));
+    assert!(r.html.contains("<blockquote><p>引用</p></blockquote>"));
+    assert!(r.html.contains("<ul><li>a</li><li>b</li></ul>"));
+    assert!(r.html.contains("<pre><code>**not bold** ![x](missing.png)</code></pre>"));
+    assert!(r.local_images.is_empty(), "code block image must not be collected");
+    assert!(r.html.contains("<b>粗</b>") && r.html.contains("<i>斜</i>") && r.html.contains("<code>code</code>"));
+    assert!(r.html.contains("<a href=\"https://a.com\">链接</a>"));
+    assert!(!r.html.contains("javascript:"));
+    assert!(!r.html.contains("<script>"));
+}
+
+#[test]
+fn markdown_local_and_external_images_dedup_and_validate() {
+    let dir = tmp_dir("imgs");
+    make_png(&dir.join("local.png"));
+    std::fs::write(dir.join("bad.txt"), b"hello").unwrap();
+    let r = render_markdown("![a](local.png) ![b](./local.png) ![c](https://ext.com/1.png)", &dir);
+    assert_eq!(r.local_images.len(), 1, "dedup local");
+    assert_eq!(r.local_images[0].width, 10);
+    assert_eq!(r.external_images, vec!["https://ext.com/1.png".to_string()]);
+    assert!(r.html.contains("data-width=\"10\""));
+    assert!(validate_local_image_for_md(&dir.join("bad.txt")).is_err());
+    assert!(validate_local_image_for_md(&dir.join("missing.png")).is_err());
+    let bytes_25mb = vec![0u8; 21 * 1024 * 1024];
+    assert!(validate_local_image_bytes(&dir.join("x.png"), Some(bytes_25mb.len() as u64)).is_err());
+}
+
+#[test]
+fn build_markdown_post_form_structure() {
+    let dir = tmp_dir("form");
+    let p = dir.join("a.png"); make_png(&p);
+    let r = render_markdown("正文内容 ![x](a.png) ![e](https://e.com/1.png)", &dir);
+    let up_local = vec![(std::fs::canonicalize(&p).unwrap(), "https://cos/up_a.png".to_string())];
+    let extra = vec![("https://cos/extra.png".to_string(), 100, 200)];
+    let form = build_markdown_post_form("我的标题", &r, &up_local, &[], &extra, &["5".to_string()]).unwrap();
+    let map: std::collections::HashMap<_, _> = form.into_iter().collect();
+    assert_eq!(map["link_tag"], "27");
+    assert_eq!(map["title"], "我的标题");
+    let blocks: Vec<serde_json::Value> = serde_json::from_str(&map["text"]).unwrap();
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0]["type"], "html");
+    assert!(blocks[0]["text"].as_str().unwrap().contains("src=\"https://cos/up_a.png\""));
+    assert_eq!(blocks[1]["type"], "img");
+    assert_eq!(map["desc"], r.plain_text.chars().take(100).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "));
+    assert_eq!(map["topic_ids"], "5");
+}
+
+#[test]
+fn cli_md_render_and_post_arg_validation_and_dry_run() {
+    let dir = tmp_dir("cli");
+    make_png(&dir.join("a.png"));
+    std::fs::write(dir.join("a.md"), "你好 ![x](a.png)").unwrap();
+    std::fs::write(dir.join("bad.md"), "你好 ![x](missing.png)").unwrap();
+    let (code, out, _) = run_cli(&dir, "http://127.0.0.1:9", &["md-render", "--file", dir.join("a.md").to_str().unwrap(), "--json"]);
+    assert_eq!(code, 0, "{}", out);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(v["html"].as_str().unwrap().contains("preview://local/0"), "{}", v["html"]);
+
+    // 互斥校验：同时传或都不传 -> 2（含 --yes）
+    for args in [
+        vec!["post", "--title", "T", "--text", "b", "--md-file", "a.md"],
+        vec!["post", "--title", "T"],
+        vec!["post", "--title", "T", "--text", "b", "--md-file", "a.md", "--yes"],
+    ] {
+        assert_eq!(run_cli(&dir, "http://127.0.0.1:9", &args).0, 2, "expected 2 for {:?}", args);
+    }
+    // 不带 --yes 不登录预览退出 0
+    let srv = spawn_mock(|_, _| (200, vec![], r#"{}"#.to_string()));
+    let md_path = dir.join("a.md");
+    let (c0, o0, _) = run_cli(&dir, &srv.base_url, &["post", "--title", "T", "--md-file", md_path.to_str().unwrap(), "--json"]);
+    assert_eq!(c0, 0, "{}", o0);
+    assert!(o0.contains("dry_run"));
+    assert_eq!(srv.call_count(), 0);
+    // 引用不存在本地图 dry-run 报 2
+    let bad_path = dir.join("bad.md");
+    assert_eq!(run_cli(&dir, &srv.base_url, &["post", "--title", "T", "--md-file", bad_path.to_str().unwrap()]).0, 2);
+}
+
+#[test]
+fn cli_post_markdown_yes_uploads_and_rehost_external_flag() {
+    use std::io::{Read, Write};
+    // 自写 mock 以响应 COS PUT
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let reqs = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let reqs_c = reqs.clone();
+    std::thread::spawn(move || {
+        for s in listener.incoming() {
+            let Ok(mut s) = s else { break };
+            let mut buf = Vec::new(); let mut tmp = [0u8; 2048];
+            loop {
+                match s.read(&mut tmp) { Ok(0) => break, Ok(n) => { buf.extend_from_slice(&tmp[..n]); if String::from_utf8_lossy(&buf).contains("\r\n\r\n") {
+                    let st = String::from_utf8_lossy(&buf);
+                    let cl: usize = st.lines().find(|l| l.to_ascii_lowercase().starts_with("content-length:")).and_then(|l| l.split(":").nth(1)).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+                    if buf.len() >= st.find("\r\n\r\n").unwrap() + 4 + cl { break; }
+                } }, Err(_) => break }
+            }
+            let raw = String::from_utf8_lossy(&buf).to_string();
+            let path = raw.split_whitespace().nth(1).unwrap_or("").to_string();
+            let body = raw.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+            reqs_c.lock().unwrap().push(format!("{} {}", raw.split_whitespace().next().unwrap_or(""), path));
+            let resp_body = if path.contains("upload/info") { r#"{"status":"ok","result":{"keys":["/k/a.png"],"region":"ap-shanghai","bucket":"imgheybox-1251007209"}}"#.to_string() }
+            else if path.contains("upload/token") { r#"{"status":"ok","result":{"credentials":{"tmpSecretId":"sid","tmpSecretKey":"skey","sessionToken":"stok"}}}"#.to_string() }
+            else if path.contains("upload/callback") { r#"{"status":"ok","result":{"preview_urls":["https://cos.example/k/a.png"]}}"#.to_string() }
+            else if path.contains("copy/image") { r#"{"status":"ok","result":{"url":"https://cos.example/rehosted.png"}}"#.to_string() }
+            else if path.contains("/link/post") { r#"{"status":"ok","result":{"link_id":888}}"#.to_string() }
+            else { "{}" .to_string() };
+            let out = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", resp_body.len(), resp_body);
+            let _ = s.write_all(out.as_bytes()); let _ = s.flush();
+            let _ = body;
+        }
+    });
+    let base = format!("http://127.0.0.1:{}", addr.port());
+    let dir = tmp_dir("pmyes");
+    make_png(&dir.join("local.png"));
+    std::fs::write(dir.join("m.md"), "正文 ![l](local.png) ![e](https://external.example/e.png)").unwrap();
+    std::fs::write(dir.join("bin/cookies.json"), r#"{"cookie":"user_pkey=PK_M","pkey":"PK_M"}"#).unwrap();
+    // 1. 不带 --rehost-external
+    let (c1, o1, e1) = run_cli(&dir, &base, &["post", "--title", "标题", "--md-file", dir.join("m.md").to_str().unwrap(), "--yes"]);
+    assert_eq!(c1, 0, "{} {}", o1, e1);
+    {
+        let r = reqs.lock().unwrap();
+        assert!(!r.iter().any(|x| x.contains("copy/image")), "should not rehost without flag: {:?}", *r);
+        assert!(r.iter().any(|x| x.contains("/bbs/app/api/link/post")));
+    }
+    // 2. 带 --rehost-external
+    reqs.lock().unwrap().clear();
+    let (c2, o2, e2) = run_cli(&dir, &base, &["post", "--title", "标题", "--text", "![e](https://external.example/e.png)", "--markdown", "--rehost-external", "--yes"]);
+    assert_eq!(c2, 0, "{} {}", o2, e2);
+    assert!(reqs.lock().unwrap().iter().any(|x| x.contains("copy/image")), "should rehost with flag");
+}
