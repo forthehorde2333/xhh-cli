@@ -225,14 +225,24 @@ pub fn parse_post_content(link: &serde_json::Value, link_id: &str) -> PostConten
 
     let has_video_flag = link.get("has_video").and_then(|v| v.as_i64()).unwrap_or(0) != 0
         || link.get("video").map(|v| v.is_object() || v.is_string()).unwrap_or(false);
-    if has_video_flag && video.is_none() {
-        let vu = link.get("video_url").and_then(|v| v.as_str()).map(|s| s.to_string());
-        video = Some(serde_json::json!({"url": vu, "raw": link.get("video").cloned().unwrap_or(serde_json::Value::Null)}));
+    // 按 spec 3.1 统一规范为固定五键 {url, thumb, duration, width, height}
+    if has_video_flag || video.is_some() {
+        let vu = link.get("video_url").and_then(|v| v.as_str()).map(|s| s.to_string())
+            .or_else(|| video.as_ref().and_then(video_url_from));
+        if let Some(vu) = vu {
+            let thumb = link.get("video_thumb").or_else(|| link.get("cover")).and_then(|x| x.as_str()).map(|s| s.to_string())
+                .or_else(|| video.as_ref().and_then(|v| v.get("thumb").or_else(|| v.get("pic")).or_else(|| v.get("cover")).and_then(|x| x.as_str()).map(|s| s.to_string())));
+            let dur = link.get("video_duration").and_then(|x| x.as_i64()).or_else(|| video.as_ref().and_then(|v| v.get("duration").and_then(|x| x.as_i64()))).unwrap_or(0);
+            let vw = link.get("video_width").and_then(|x| x.as_i64()).or_else(|| video.as_ref().and_then(|v| v.get("width").and_then(|x| x.as_i64()))).unwrap_or(0);
+            let vh = link.get("video_height").and_then(|x| x.as_i64()).or_else(|| video.as_ref().and_then(|v| v.get("height").and_then(|x| x.as_i64()))).unwrap_or(0);
+            video = Some(serde_json::json!({"url": vu, "thumb": thumb, "duration": dur, "width": vw, "height": vh}));
+        } else {
+            video = None;
+        }
     }
-    let kind = if video.is_some() && (has_video_flag || text_parts.is_empty()) { "video".to_string() }
+    let kind = if video.is_some() { "video".to_string() }
         else if !images.is_empty() { "image".to_string() }
         else { "text".to_string() };
-    let kind = if video.is_some() && link.get("has_video").and_then(|v| v.as_i64()).unwrap_or(0) != 0 { "video".to_string() } else { kind };
     let text = text_parts.into_iter().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join("\n");
     let ts = link.get("create_at").and_then(|v| v.as_i64()).unwrap_or(0);
     let create_at = if ts > 0 {

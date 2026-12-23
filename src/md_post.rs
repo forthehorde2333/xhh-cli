@@ -167,9 +167,8 @@ fn render_inline(s: &str, ctx: &mut RenderCtx, out_text: &mut String, allow_imgs
             if j + 1 < chars.len() {
                 let inner: String = chars[i + 2..j].iter().collect();
                 out_text.push_str(&inner);
-                let mut d1 = String::new(); let mut d2 = String::new();
+                let mut d2 = String::new();
                 html.push_str(&format!("<b>{}</b>", render_inline(&inner, ctx, &mut d2, false)));
-                let _ = &mut d1;
                 i = j + 2;
                 continue;
             }
@@ -306,7 +305,11 @@ pub fn build_markdown_post_form(
     }
     for (orig, new_url) in external_map { html = html.replace(orig, new_url); }
     let mut blocks = vec![serde_json::json!({"type": "html", "text": html})];
-    for (u, w, h) in extra_uploaded { blocks.push(serde_json::json!({"type": "img", "url": u, "width": w, "height": h})); }
+    for (u, w, h) in extra_uploaded {
+        // 正文 HTML 已内嵌同一 URL 的图片不重复追加
+        if html.contains(&format!("src=\"{}\"", u)) || html.contains(&format!("data-original=\"{}\"", u)) { continue; }
+        blocks.push(serde_json::json!({"type": "img", "url": u, "width": w, "height": h}));
+    }
     let topic_str = crate::write_api::parse_topic_ids(topic_ids)?;
     let plain: String = rendered.plain_text.split_whitespace().collect::<Vec<_>>().join(" ");
     let desc: String = if plain.is_empty() { title.trim().chars().take(100).collect() } else { plain.chars().take(100).collect() };
@@ -330,7 +333,8 @@ pub fn build_markdown_post_form(
 pub fn validate_markdown_image_urls(md: &str) -> Result<(), String> {
     let mut in_code_block = false;
     for line in md.lines() {
-        if line.trim().starts_with("~~~") { in_code_block = !in_code_block; continue; }
+        let lt = line.trim();
+        if lt.starts_with("~~~") || lt.starts_with("```") { in_code_block = !in_code_block; continue; }
         if in_code_block { continue; }
         let bytes = line.as_bytes();
         for (i, &b) in bytes.iter().enumerate() {

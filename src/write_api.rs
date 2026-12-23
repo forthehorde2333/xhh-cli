@@ -15,6 +15,12 @@ impl std::fmt::Display for UploadError {
 }
 impl UploadError {
     pub fn is_captcha(&self) -> bool { matches!(self, UploadError::Client(ClientError::CaptchaRequired(_))) }
+    pub fn exit_code(&self) -> u32 {
+        match self {
+            UploadError::Client(e) => e.exit_code(),
+            UploadError::Local(_) => 2,
+        }
+    }
 }
 impl From<String> for UploadError {
     fn from(s: String) -> Self { UploadError::Local(s) }

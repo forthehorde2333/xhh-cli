@@ -160,9 +160,7 @@ impl McpServer {
                                         it.comments_error = Some(e.to_string());
                                         r.partial = Some(true);
                                         let code = e.exit_code();
-                                        let msg = e.to_string();
                                         if code == 5 || code == 6 { self.trip_circuit(); }
-                                        let _ = msg;
                                         return Ok((serde_json::to_string(&json!({"partial": true, "exit_code": code, "results": r})).unwrap_or_default(), true));
                                     }
                                     Err(e) => {
@@ -215,11 +213,14 @@ impl McpServer {
             "fav" => Ok((preview_json("fav", w::favour_form(s_arg("link_id"), 2, !a.get("undo").and_then(|v| v.as_bool()).unwrap_or(false), None)), false)),
             "like_comment" => Ok((preview_json("like-comment", w::comment_support_form(s_arg("comment_id"), if s_arg("link_id").is_empty() { None } else { Some(s_arg("link_id")) })), false)),
             "post_markdown" => {
+                if let Err(e) = md_post::validate_markdown_image_urls(s_arg("markdown")) { return Ok((e, true)); }
                 let base = std::env::current_dir().unwrap_or_else(|_| ".".into());
                 let r = md_post::render_markdown(s_arg("markdown"), &base);
                 for im in &r.local_images { if let Err(e) = md_post::validate_local_image_for_md(&im.path) { return Ok((e, true)); } }
+                if r.plain_text.trim().is_empty() { return Ok(("帖子正文不能为空".into(), true)); }
+                let preview_local: Vec<(std::path::PathBuf, String)> = r.local_images.iter().map(|im| (im.path.clone(), format!("preview://local/{}", im.index))).collect();
                 let topics: Vec<String> = a.get("topics").and_then(|t| t.as_array()).map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
-                match md_post::build_markdown_post_form(s_arg("title"), &r, &[], &[], &[], &topics) {
+                match md_post::build_markdown_post_form(s_arg("title"), &r, &preview_local, &[], &[], &topics) {
                     Ok(f) => Ok((preview_json("post", f), false)),
                     Err(e) => Ok((e, true)),
                 }

@@ -473,7 +473,11 @@ fn main() -> ExitCode {
     let cmd = match parse_args(&args) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("{}", e.message);
+            if args.iter().any(|a| a == "--json") {
+                println!("{}", serde_json::json!({"ok":false,"msg":e.message,"exit_code":e.code}));
+            } else {
+                eprintln!("{}", e.message);
+            }
             return ExitCode::from(e.code as u8);
         }
     };
@@ -667,15 +671,30 @@ fn main() -> ExitCode {
                         let pc = xhh_cli::post_content::parse_post_content(&link, &lid);
                         let mut comments_val = serde_json::Value::Null;
                         if with_comments {
-                            match api::comments(&client, &lid, 1, comment_top.clamp(1, 5), "hot").await {
-                                Ok(cr) => {
-                                    let top: Vec<_> = cr.comments.into_iter().take(comment_top.clamp(1, 5) as usize).collect();
-                                    comments_val = serde_json::to_value(&top).unwrap_or(serde_json::Value::Array(vec![]));
-                                }
-                                Err(e) => {
-                                    let code = e.exit_code();
-                                    if code == 5 || code == 6 { return client_err_exit(e, json); }
-                                    eprintln!("拉取评论失败: {}", e);
+                            // 首次 link/tree 响应自带第一页评论，优先直接复用避免二次请求（读上限 20 条，--comment-top 可调小）
+                            let want = comment_top.clamp(1, 20) as usize;
+                            let from_tree = res.get("comments").or_else(|| res.get("comment")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                            if !from_tree.is_empty() {
+                                let arr: Vec<serde_json::Value> = from_tree.into_iter().take(want).map(|c| {
+                                    serde_json::json!({
+                                        "comment_id": c.get("commentid").or_else(|| c.get("comment_id")).cloned().unwrap_or(serde_json::Value::Null),
+                                        "content": c.get("text").or_else(|| c.get("content")).cloned().unwrap_or(serde_json::Value::Null),
+                                        "author": c.get("user").and_then(|u| u.get("username")).or_else(|| c.get("username")).cloned().unwrap_or(serde_json::Value::Null),
+                                        "like_num": c.get("like_num").cloned().unwrap_or(serde_json::Value::Null),
+                                    })
+                                }).collect();
+                                comments_val = serde_json::Value::Array(arr);
+                            } else {
+                                match api::comments(&client, &lid, 1, 20, "hot").await {
+                                    Ok(cr) => {
+                                        let top: Vec<_> = cr.comments.into_iter().take(want).collect();
+                                        comments_val = serde_json::to_value(&top).unwrap_or(serde_json::Value::Array(vec![]));
+                                    }
+                                    Err(e) => {
+                                        let code = e.exit_code();
+                                        if code == 5 || code == 6 { return client_err_exit(e, json); }
+                                        eprintln!("拉取评论失败: {}", e);
+                                    }
                                 }
                             }
                         }
@@ -907,7 +926,7 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
                 match w::upload_one_with_data(&client, p, b, mime, *w, *h, std::env::var("XHH_COS_BASE_URL_OVERRIDE").ok().as_deref()).await {
                     Ok(u) => uploaded.push((u, *w, *h)),
                     Err(e) => {
-                        let code = if e.is_captcha() { 5 } else { 1 };
+                        let code = e.exit_code() as u32;
                         return write_json_err(&e.to_string(), code, json, "上传图片失败: ");
                     }
                 }
@@ -998,7 +1017,7 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
             match w::upload_one(&client, &im.path, cos_ov.as_deref()).await {
                 Ok(u) => uploaded_local.push((im.path.clone(), u)),
                 Err(e) => {
-                    let code = if e.is_captcha() { 5 } else { 1 };
+                    let code = e.exit_code() as u32;
                     return write_json_err(&e.to_string(), code, json, "上传正文图片失败: ");
                 }
             }
@@ -1015,7 +1034,7 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
             match w::upload_one_with_data(&client, p, b, mime, *iw, *ih, cos_ov.as_deref()).await {
                 Ok(u) => extra_uploaded.push((u, *iw, *ih)),
                 Err(e) => {
-                    let code = if e.is_captcha() { 5 } else { 1 };
+                    let code = e.exit_code() as u32;
                     return write_json_err(&e.to_string(), code, json, "上传 --img 图片失败: ");
                 }
             }
@@ -1027,7 +1046,7 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
                 match w::rehost_external_image(&client, url).await {
                     Ok(new_url) => external_map.push((url.clone(), new_url)),
                     Err(e) => {
-                        let code = if e.is_captcha() { 5 } else { 1 };
+                        let code = e.exit_code() as u32;
                         return write_json_err(&e.to_string(), code, json, "外链图片转存失败（未发帖）: ");
                     }
                 }
@@ -1045,7 +1064,10 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
                 else { println!("发布成功"); }
                 ExitCode::SUCCESS
             }
-            Err(e) => client_err_exit(e, json),
+            Err(e) => {
+                if e.exit_code() != 5 && e.exit_code() != 6 { record_write_sent(xhh_cli::write_api::ENDPOINT_POST); }
+                client_err_exit(e, json)
+            }
         }
     }).await
 }
