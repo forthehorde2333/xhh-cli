@@ -108,3 +108,14 @@ fn redact_secrets_masks_keys_json_and_phone() {
     assert!(!s3.contains("00138000"), "{}", s3);
     assert!(s3.contains("138****8000"), "{}", s3);
 }
+
+#[test]
+fn to_header_percent_encodes_non_ascii_cookie_values() {
+    let mut jar = CookieJar::default();
+    jar.set("nickname", "测试昵称");
+    jar.set("pkey", "abc123");
+    let h = jar.to_header();
+    assert!(h.is_ascii(), "cookie header must be pure ASCII, got {}", h);
+    assert!(h.contains("nickname=%E9%A5%BD%E9%A5%BD"));
+    assert!(h.contains("pkey=abc123"));
+}

@@ -204,7 +204,7 @@ impl Client {
         let nonce = make_nonce(ts);
         let query = if let Some(ref cookie) = self.cookie_header {
             let jar = CookieJar::parse(cookie);
-            let hbid = jar.get("heybox_id");
+            let hbid = jar.get("heybox_id").filter(|s| !s.is_empty()).or_else(|| jar.get("user_heybox_id"));
             let refs: Vec<(&str, String)> = params.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
             build_query_with_heybox(endpoint, &refs, ts, &nonce, hbid)
         } else {

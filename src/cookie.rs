@@ -63,7 +63,7 @@ impl CookieJar {
     pub fn to_header(&self) -> String {
         self.pairs
             .iter()
-            .map(|(k, v)| format!("{}={}", k, v))
+            .map(|(k, v)| format!("{}={}", k, cookie_value_ascii(v)))
             .collect::<Vec<_>>()
             .join("; ")
     }
@@ -252,6 +252,18 @@ fn mask_phone_numbers(s: &str) -> String {
         } else {
             out.push(chars[i]);
             i += 1;
+        }
+    }
+    out
+}
+
+fn cookie_value_ascii(val: &str) -> String {
+    let mut out = String::new();
+    for b in val.as_bytes() {
+        if b.is_ascii() && !b.is_ascii_whitespace() && !matches!(*b, b';' | b',' | b'"' | b'\\') {
+            out.push(*b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
         }
     }
     out
