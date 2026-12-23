@@ -6,7 +6,6 @@ use crate::cookie::{load_store, redact_secrets, save_store, CookieJar};
 use crate::sign::generate_code;
 use md5::{Digest, Md5};
 
-pub const UA_VERSION_CHECK: &str = "999.0.4";
 pub const BASE_URL: &str = "https://api.xiaoheihe.cn";
 pub const REFERER: &str = "https://www.xiaoheihe.cn/";
 pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
@@ -114,6 +113,16 @@ impl ClientError {
             _ => 1,
         }
     }
+
+    pub fn is_captcha(&self) -> bool {
+        matches!(self, ClientError::CaptchaRequired(_))
+    }
+}
+
+impl From<String> for ClientError {
+    fn from(s: String) -> Self {
+        ClientError::Business(s)
+    }
 }
 
 impl std::fmt::Display for ClientError {
@@ -166,6 +175,15 @@ impl Client {
 
     pub fn with_cookie_header(cookie_header: Option<String>) -> Self {
         Self::with_cookie_and_base_url(cookie_header, &base_url_from_env())
+    }
+
+    /// 匿名只读请求构造器：若本地有 cookies.json（含 x_xhh_tokenid 等）则顺带携带以降低风控。
+    pub fn with_local_cookie_header(home: &std::path::Path) -> Self {
+        let jar = crate::cookie::load_store(home);
+        let header = if jar.pairs.is_empty() { None } else { Some(jar.to_header()) };
+        let mut c = Self::with_cookie_header(header);
+        c.persist_home = Some(home.to_path_buf());
+        c
     }
 
     pub fn with_cookie_and_base_url(cookie_header: Option<String>, base_url: &str) -> Self {
@@ -267,6 +285,12 @@ impl Client {
                     continue;
                 }
             };
+
+            if parsed.get("status").and_then(|v| v.as_str()) == Some("show_captcha") {
+                return Err(ClientError::CaptchaRequired(
+                    "触发验证码风控（x_xhh_tokenid 缺失或失效），请运行 xhh-cli login token 或重新登录".to_string(),
+                ));
+            }
 
             if !status.is_success() {
                 match envelope_result(parsed.clone()) {

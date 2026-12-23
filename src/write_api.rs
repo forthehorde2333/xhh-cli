@@ -230,7 +230,7 @@ pub async fn upload_one(client: &Client, path: &Path, cos_endpoint_override: Opt
         ("keys".to_string(), serde_json::Value::Array(keys.clone()).to_string()),
         ("mimetypes".to_string(), serde_json::to_string(&mimetypes).map_err(|e| e.to_string())?),
     ];
-    let tok = client.post_form("/bbs/app/api/qcloud/cos/upload/token/v2", &[], &tok_form).await.map_err(|e| UploadError::Local(e.to_string()))?;
+    let tok = client.post_form("/bbs/app/api/qcloud/cos/upload/token/v2", &[], &tok_form).await.map_err(UploadError::Client)?;
     let (sid, skey, token, st, et) = extract_credentials(&tok)?;
     let sign_time = format!("{};{}", st, et);
 
@@ -261,7 +261,7 @@ pub async fn upload_one(client: &Client, path: &Path, cos_endpoint_override: Opt
         ("is_finished".to_string(), "True".to_string()),
         ("keys".to_string(), serde_json::Value::Array(keys.clone()).to_string()),
     ];
-    let cb = client.post_form("/bbs/app/api/qcloud/cos/upload/callback/v2", &[], &cb_form).await.map_err(|e| e.to_string())?;
+    let cb = client.post_form("/bbs/app/api/qcloud/cos/upload/callback/v2", &[], &cb_form).await.map_err(UploadError::Client)?;
     cb.get("preview_urls").and_then(|v| v.as_array()).and_then(|a| a.first()).and_then(|v| v.as_str())
         .map(|s| s.to_string())
         .ok_or_else(|| UploadError::Local("upload_callback 未返回 preview_urls[0]".to_string()))
@@ -338,6 +338,34 @@ pub fn post_form_payload(
 
 pub async fn get_post_limits(client: &Client) -> Result<serde_json::Value, ClientError> {
     client.get_json_typed("/bbs/app/profile/post/limits", &[]).await
+}
+
+/// 发帖前按 post/limits 校验权限与标题/正文/图片数量额度（未返回的字段视为不限制）。
+pub fn check_post_limits(limits: &serde_json::Value, title: &str, text: &str, img_count: usize) -> Result<(), String> {
+    if limits.get("can_post_link").and_then(|v| v.as_bool()) == Some(false) {
+        return Err(format!("当前账号无发帖权限（can_post_link=false）{}", limits.get("post_ban_reason").and_then(|v| v.as_str()).map(|r| format!("：{}", r)).unwrap_or_default()));
+    }
+    let read_u64 = |keys: &[&str]| -> Option<u64> {
+        keys.iter().find_map(|k| limits.get(*k).and_then(|v| v.as_u64()))
+    };
+    if let Some(max_title) = read_u64(&["max_title_len", "max_title_words"]) {
+        let n = title.chars().count() as u64;
+        if max_title > 0 && n > max_title {
+            return Err(format!("标题 {} 字超出限额 {} 字", n, max_title));
+        }
+    }
+    if let Some(max_words) = read_u64(&["max_words", "max_content_len"]) {
+        let n = text.chars().count() as u64;
+        if max_words > 0 && n > max_words {
+            return Err(format!("正文 {} 字超出限额 {} 字", n, max_words));
+        }
+    }
+    if let Some(max_img) = read_u64(&["max_image_num", "max_img_num"]) {
+        if max_img > 0 && (img_count as u64) > max_img {
+            return Err(format!("图片 {} 张超出限额 {} 张", img_count, max_img));
+        }
+    }
+    Ok(())
 }
 
 pub fn envelope_result_pub(env: serde_json::Value) -> Result<serde_json::Value, ClientError> {

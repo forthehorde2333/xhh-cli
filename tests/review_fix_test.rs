@@ -1,6 +1,5 @@
 mod common;
 use common::spawn_mock;
-use std::io::{Read, Write};
 
 fn write_test_png(dir: &std::path::Path) -> std::path::PathBuf {
     std::fs::create_dir_all(dir).unwrap();
@@ -119,7 +118,7 @@ fn i4_qr_poll_show_captcha_is_err_not_cancelled() {
 
 #[test]
 fn i5_client_keeps_server_accepted_version_999_0_3_and_chrome_141_ua() {
-    assert_eq!(xhh_cli::client::UA_VERSION_CHECK.len() > 0, true);
+    assert!(xhh_cli::client::build_query("/x", &[], 1700000000, "abc").contains("version=999.0.3"));
     assert!(xhh_cli::client::USER_AGENT.contains("Chrome/141"), "{}", xhh_cli::client::USER_AGENT);
     let q = xhh_cli::client::build_query("/a", &[], 1700000000, "NONCE");
     assert!(q.contains("version=999.0.3"), "{}", q);

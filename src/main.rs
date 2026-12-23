@@ -120,8 +120,8 @@ async fn run_login_cmd(cmd: xhh_cli::cli::LoginCommand) -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    if json { println!("{}", serde_json::json!({"ok":false,"msg":e}).to_string()); } else { eprintln!("发送失败: {}", e); }
-                    ExitCode::from(1)
+                    if json { println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()}).to_string()); } else { eprintln!("发送失败: {}", e); }
+                    ExitCode::from(e.exit_code() as u8)
                 }
             }
         }
@@ -137,16 +137,16 @@ async fn run_login_cmd(cmd: xhh_cli::cli::LoginCommand) -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                if json { println!("{}", serde_json::json!({"ok":false,"msg":e}).to_string()); } else { eprintln!("登录失败: {}", e); }
-                ExitCode::from(1)
+                if json { println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()}).to_string()); } else { eprintln!("登录失败: {}", e); }
+                ExitCode::from(e.exit_code() as u8)
             }
         },
         LoginCommand::Sms { json } => {
             let phone = auth::read_stdin_line("请输入手机号: ");
             let client = Client::new();
             if let Err(e) = auth::sms_send(&client, &phone).await {
-                if json { println!("{}", serde_json::json!({"ok":false,"msg":e}).to_string()); } else { eprintln!("发送失败: {}", e); }
-                return ExitCode::from(1);
+                if json { println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()}).to_string()); } else { eprintln!("发送失败: {}", e); }
+                return ExitCode::from(e.exit_code() as u8);
             }
             eprintln!("验证码已发送至 {}", auth::mask_phone_display(&phone));
             let code = match rpassword::prompt_password("请输入验证码: ") {
@@ -164,8 +164,8 @@ async fn run_login_cmd(cmd: xhh_cli::cli::LoginCommand) -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    if json { println!("{}", serde_json::json!({"ok":false,"msg":e}).to_string()); } else { eprintln!("登录失败: {}", e); }
-                    ExitCode::from(1)
+                    if json { println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()}).to_string()); } else { eprintln!("登录失败: {}", e); }
+                    ExitCode::from(e.exit_code() as u8)
                 }
             }
         }
@@ -192,8 +192,8 @@ async fn run_login_cmd(cmd: xhh_cli::cli::LoginCommand) -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    if json { println!("{}", serde_json::json!({"ok":false,"msg":e}).to_string()); } else { eprintln!("两步验证失败: {}", e); }
-                    ExitCode::from(1)
+                    if json { println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()}).to_string()); } else { eprintln!("两步验证失败: {}", e); }
+                    ExitCode::from(e.exit_code() as u8)
                 }
             }
         }
@@ -468,11 +468,12 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Command::Search { q, search_type, limit, offset, sort_filter, time_range, json } => {
-                let client = Client::new();
+                let client = Client::with_local_cookie_header(&home_path());
                 match api::search(&client, &q, &search_type, limit, offset, &sort_filter, &time_range).await {
                     Err(e) => {
+                        if json { println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()})); }
                         eprintln!("接口/网络错误: {}", e);
-                        ExitCode::from(1)
+                        ExitCode::from(e.exit_code() as u8)
                     }
                     Ok(r) => {
                         let code = xhh_cli::cli::search_exit_code(r.total);
@@ -496,7 +497,7 @@ fn main() -> ExitCode {
                 }
             }
             Command::Comments { link_id, page, limit, sort, json } => {
-                let client = Client::new();
+                let client = Client::with_local_cookie_header(&home_path());
                 match api::comments(&client, &link_id, page, limit, &sort).await {
                     Err(e) => {
                         eprintln!("接口/网络错误: {}", e);
@@ -595,7 +596,7 @@ async fn run_limits_cmd(json: bool) -> ExitCode {
 
 async fn run_post_cmd(cmd: &Command) -> ExitCode {
     use xhh_cli::write_api as w;
-    let (title, text, topics, imgs, link_tag, yes, json) = match cmd {
+    let (title, text, topics, imgs, _link_tag, yes, json) = match cmd {
         Command::Post { title, text, topics, imgs, link_tag, yes, json } => (title, text, topics, imgs, link_tag, *yes, *json),
         _ => return ExitCode::from(2),
     };
@@ -618,25 +619,21 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
         }
     }
     if !yes {
-        // 用本地占位块生成预览（不进入 post_form_payload 的 url 校验，仅展示结构）
-        let preview_blocks: Vec<serde_json::Value> = std::iter::once(serde_json::json!({"type":"text","text":text}))
-            .chain(local_info.iter().map(|(p, width, height)| serde_json::json!({
-                "type":"img", "url":format!("待上传:{}", p.display()), "width":width, "height":height
-            }))).collect();
-        let desc: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect();
-        let topic_ids = match w::parse_topic_ids(topics) { Ok(t) => t, Err(e) => { eprintln!("{}", e); return ExitCode::from(2); } };
+        let placeholder_urls: Vec<(String, u32, u32)> = local_info.iter().map(|(p, w, h)| (format!("待上传:{}", p.display()), *w, *h)).collect();
+        let form = w::post_form_payload(title, text, topics, &placeholder_urls).unwrap_or_default();
+        let form_obj: serde_json::Map<String, serde_json::Value> = form.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone()))).collect();
         if json {
             println!("{}", serde_json::json!({
-                "action":"post", "dry_run":true, "ok":true, "title":title, "link_tag":link_tag,
-                "words_count":text.chars().count(), "desc":desc, "topic_ids":topic_ids,
-                "blocks":preview_blocks, "local_images":imgs.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
-                "msg":"post 预览（未查询 limits、未上传图片）：加 --yes 才会实发"
+                "action":"post", "dry_run":true, "ok":true, "title":title, "link_tag":"27",
+                "preview": form_obj,
+                "local_images":imgs.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+                "msg":"post 预览（未查询 limits、未上传图片；preview 即待发送 form 字段，图片 url 待上传后填入）：加 --yes 才会实发"
             }));
         } else {
             println!("[预览 dry_run: true] 加 --yes 后流程：查 limits → 上传 {} 张图 → 发布图文帖", imgs.len());
-            println!("标题: {} (link_tag={})", title, link_tag);
-            println!("字数: {} | 话题: {}", text.chars().count(), topic_ids);
-            println!("正文预览: {}", desc);
+            println!("标题: {} (link_tag=27)", title);
+            println!("字数: {} | 话题: {}", text.chars().count(), form_obj.get("topic_ids").and_then(|v| v.as_str()).unwrap_or(""));
+            println!("正文预览: {}", form_obj.get("desc").and_then(|v| v.as_str()).unwrap_or(""));
             for (p, _, _) in &local_info { println!("待上传本地图: {}", p.display()); }
         }
         return ExitCode::SUCCESS;
@@ -648,8 +645,14 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
     }
     let home = home_path();
     let (_, client) = match load_login_client(&home, json) { Ok(v) => v, Err(c) => return c };
-    if let Err(e) = w::get_post_limits(&client).await {
-        return client_err_exit(e, json);
+    match w::get_post_limits(&client).await {
+        Ok(lim) => {
+            if let Err(msg) = w::check_post_limits(&lim, title, text, imgs.len()) {
+                if json { println!("{}", serde_json::json!({"ok":false,"msg":msg,"exit_code":1})); } else { eprintln!("发帖限额校验未通过：{}", msg); }
+                return ExitCode::from(1);
+            }
+        }
+        Err(e) => return client_err_exit(e, json),
     }
     let path_list: Vec<std::path::PathBuf> = local_info.iter().map(|(p, _, _)| p.clone()).collect();
     let urls = match w::upload_images(&client, &path_list).await {
@@ -662,11 +665,10 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
         }
     };
     let uploaded: Vec<(String, u32, u32)> = urls.into_iter().enumerate().map(|(i, u)| (u, local_info[i].1, local_info[i].2)).collect();
-    let mut form = match w::post_form_payload(title, text, topics, &uploaded) {
+    let form = match w::post_form_payload(title, text, topics, &uploaded) {
         Ok(f) => f,
         Err(e) => { eprintln!("{}", e); return ExitCode::from(2); }
     };
-    for (k, v) in form.iter_mut() { if k == "link_tag" { *v = link_tag.clone(); } }
     match client.post_form("/bbs/app/api/link/post", &[], &form).await {
         Ok(res) => {
             let lid = res.get("link_id").or_else(|| res.get("linkid")).map(|v| match v {

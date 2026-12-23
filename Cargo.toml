@@ -2,7 +2,7 @@
 name = "xhh-cli"
 version = "0.1.0"
 edition = "2021"
-description = "Anonymous xiaoheihe search CLI (posts/games/users/general + comments)"
+description = "Xiaoheihe (小黑盒) community CLI: search, login, comments, likes, image upload, posts, votes and coins"
 license = "MIT"
 
 [[bin]]

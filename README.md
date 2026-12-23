@@ -51,7 +51,7 @@ xhh-cli fav <link_id> [--undo] [--folder 收藏夹ID] [--yes] [--json]
 xhh-cli like-comment <comment_id> [--link <link_id>] [--yes] [--json]
 xhh-cli upload <图片路径>... [--yes] [--json]
 xhh-cli limits [--json]
-xhh-cli post --title <标题> --text <正文> [--topic ID]... [--img 本地图]... [--link-tag 27] [--yes] [--json]
+xhh-cli post --title <标题> --text <正文> [--topic ID]... [--img 本地图]... [--yes] [--json]
 xhh-cli vote <link_id> --options id1,id2 [--yes] [--json]
 xhh-cli coin <link_id> [--undo] [--yes] [--json]
 ```

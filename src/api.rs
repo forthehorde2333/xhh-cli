@@ -14,7 +14,7 @@ pub async fn search(
     offset: u32,
     sort_filter: &str,
     time_range: &str,
-) -> Result<SearchResult, String> {
+) -> Result<SearchResult, crate::client::ClientError> {
     let params = vec![
         ("q", q.to_string()),
         ("search_type", search_type.to_string()),
@@ -23,8 +23,9 @@ pub async fn search(
         ("time_range", time_range.to_string()),
         ("sort_filter", sort_filter.to_string()),
     ];
-    let v = client.get_json(SEARCH_ENDPOINT, &params).await?;
-    let mut r = parse_search_value(&v, search_type)?;
+    let params_owned: Vec<(String, String)> = params.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+    let (v, _) = client.request_raw("GET", SEARCH_ENDPOINT, &params_owned, None).await?;
+    let mut r = parse_search_value(&v, search_type).map_err(crate::client::ClientError::from)?;
     r.query = q.to_string();
     Ok(r)
 }
@@ -35,13 +36,14 @@ pub async fn comments(
     page: u32,
     limit: u32,
     sort: &str,
-) -> Result<CommentsResult, String> {
+) -> Result<CommentsResult, crate::client::ClientError> {
     let params = vec![
         ("link_id", link_id.to_string()),
         ("page", page.to_string()),
         ("limit", limit.to_string()),
         ("sort_filter", sort.to_string()),
     ];
-    let v = client.get_json(COMMENTS_ENDPOINT, &params).await?;
-    parse_comments_value(&v)
+    let params_owned: Vec<(String, String)> = params.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+    let (v, _) = client.request_raw("GET", COMMENTS_ENDPOINT, &params_owned, None).await?;
+    parse_comments_value(&v).map_err(crate::client::ClientError::from)
 }

@@ -49,7 +49,14 @@ pub fn pending_path(home: &Path) -> PathBuf {
 pub fn save_pending(home: &Path, v: &serde_json::Value) -> Result<(), String> {
     std::fs::create_dir_all(home).map_err(|e| format!("创建目录失败: {}", e))?;
     let text = serde_json::to_string_pretty(v).map_err(|e| e.to_string())?;
-    std::fs::write(pending_path(home), text).map_err(|e| format!("写入登录临时状态失败: {}", e))
+    let p = pending_path(home);
+    std::fs::write(&p, text).map_err(|e| format!("写入登录临时状态失败: {}", e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
 }
 
 pub fn load_pending(home: &Path) -> Option<serde_json::Value> {
@@ -173,11 +180,11 @@ pub fn render_qr_terminal(qr_url: &str) -> Result<String, String> {
     Ok(r.build())
 }
 
-pub async fn qr_start(client: &Client, app: &str) -> Result<(String, String, u64), String> {
+pub async fn qr_start(client: &Client, app: &str) -> Result<(String, String, u64), ClientError> {
     let params = vec![("app".to_string(), app.to_string())];
-    let (env, _) = client.request_raw("GET", "/account/get_qrcode_url/", &params, None).await.map_err(|e| e.to_string())?;
-    let res = envelope_result(env).map_err(|e| e.to_string())?;
-    let qr_url = res.get("qr_url").and_then(|v| v.as_str()).ok_or_else(|| "二维码接口响应缺少 qr_url".to_string())?.to_string();
+    let (env, _) = client.request_raw("GET", "/account/get_qrcode_url/", &params, None).await?;
+    let res = envelope_result(env)?;
+    let qr_url = res.get("qr_url").and_then(|v| v.as_str()).ok_or_else(|| ClientError::from("二维码接口响应缺少 qr_url".to_string()))?.to_string();
     let expire = res.get("expire").and_then(|v| v.as_u64()).unwrap_or(120);
     let qr = extract_qr_param(&qr_url)?;
     Ok((qr_url, qr, expire))
@@ -239,30 +246,30 @@ pub async fn finalize_login_session(client: &Client, home: &Path, base_jar: &Coo
     }
 }
 
-pub async fn sms_send(client: &Client, phone_raw: &str) -> Result<(), String> {
+pub async fn sms_send(client: &Client, phone_raw: &str) -> Result<(), ClientError> {
     let norm = normalize_phone(phone_raw)?;
     let enc = encrypt_phone(&norm)?;
-    client.post_form("/account/get_login_code/", &[], &[("phone_num".to_string(), enc)]).await.map_err(|e| e.to_string())?;
+    client.post_form("/account/get_login_code/", &[], &[("phone_num".to_string(), enc)]).await?;
     Ok(())
 }
 
-pub async fn sms_verify(client: &Client, home: &Path, phone_raw: &str, code: &str) -> Result<(CookieJar, serde_json::Value), String> {
+pub async fn sms_verify(client: &Client, home: &Path, phone_raw: &str, code: &str) -> Result<(CookieJar, serde_json::Value), ClientError> {
     if code.is_empty() || !code.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("验证码格式不正确：应为纯数字".to_string());
+        return Err(ClientError::from("验证码格式不正确：应为纯数字".to_string()));
     }
     let norm = normalize_phone(phone_raw)?;
     let enc = encrypt_phone(&norm)?;
     let params = vec![("code".to_string(), code.to_string()), ("is_new_device".to_string(), "1".to_string())];
     let form = vec![("phone_num".to_string(), enc)];
-    let res = client.post_form("/account/login_code/", &params, &form).await.map_err(|e| e.to_string())?;
+    let res = client.post_form("/account/login_code/", &params, &form).await?;
     let pkey = res.get("pkey").and_then(|v| v.as_str()).unwrap_or("");
     if pkey.is_empty() {
-        return Err("登录响应缺少 pkey，未保存凭据".to_string());
+        return Err(ClientError::from("登录响应缺少 pkey，未保存凭据".to_string()));
     }
     let profile_hid = json_num_str(res.get("profile").and_then(|p| p.get("heybox_id")));
     let detail_uid = json_num_str(res.get("account_detail").and_then(|d| d.get("userid")));
     if !profile_hid.is_empty() && !detail_uid.is_empty() && profile_hid != detail_uid {
-        return Err("登录响应账号校验失败，未保存凭据".to_string());
+        return Err(ClientError::from("登录响应账号校验失败，未保存凭据".to_string()));
     }
     let hbid = if !profile_hid.is_empty() { profile_hid } else { detail_uid };
     let jar = build_login_cookie_base(&CookieJar::default(), pkey, &hbid);
@@ -281,13 +288,13 @@ pub fn json_num_str(v: Option<&serde_json::Value>) -> String {
     }
 }
 
-pub async fn verify_2fa_with_client(client: &Client, home: &Path, code6: &str) -> Result<CookieJar, String> {
+pub async fn verify_2fa_with_client(client: &Client, home: &Path, code6: &str) -> Result<CookieJar, ClientError> {
     if code6.trim().is_empty() || !code6.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("两步验证码格式不正确：应为纯数字".to_string());
+        return Err(ClientError::from("两步验证码格式不正确：应为纯数字".to_string()));
     }
-    let pending = load_pending(home).ok_or_else(|| "没有挂起的两步验证会话，请重新登录".to_string())?;
-    let (env, set_cookies) = client.request_raw("GET", "/account/google_2fa_verify/", &[("code".to_string(), code6.to_string())], None).await.map_err(|e| e.to_string())?;
-    let res_val = envelope_result(env).map_err(|e| e.to_string())?;
+    let pending = load_pending(home).ok_or_else(|| ClientError::from("没有挂起的两步验证会话，请重新登录".to_string()))?;
+    let (env, set_cookies) = client.request_raw("GET", "/account/google_2fa_verify/", &[("code".to_string(), code6.to_string())], None).await?;
+    let res_val = envelope_result(env)?;
     let body_pkey = res_val.get("pkey").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string());
     let base_str = pending.get("cookies").and_then(|v| v.as_str()).unwrap_or("");
     let mut base = CookieJar::parse(base_str);
@@ -300,7 +307,7 @@ pub async fn verify_2fa_with_client(client: &Client, home: &Path, code6: &str) -
     if let Some(pk) = body_pkey.or_else(|| pending.get("pkey").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string())) {
         base = build_login_cookie_base(&base, &pk, "");
     }
-    save_store(home, &base, None)?;
+    save_store(home, &base, None).map_err(ClientError::from)?;
     clear_pending(home);
     Ok(base)
 }
@@ -524,7 +531,7 @@ pub fn run_cdp_collect(ws_url: &str, target_url: &str, max_polls: usize, poll_de
 
 pub fn http_get_json_loopback(port: u16, path: &str) -> Result<serde_json::Value, String> {
     use std::io::{Read, Write};
-    let mut stream = std::net::TcpStream::connect_timeout(&format!("127.0.0.1:{}", port).parse().unwrap(), std::time::Duration::from_millis(500)).map_err(|e| format!("connect: {}", e))?;
+    let mut stream = std::net::TcpStream::connect_timeout(&format!("127.0.0.1:{}", port).parse().unwrap(), std::time::Duration::from_millis(500)).map_err(|e| format!("连接本地 CDP 端口失败: {}", e))?;
     stream.set_read_timeout(Some(std::time::Duration::from_millis(2500))).map_err(|e| e.to_string())?;
     write!(stream, "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n", path, port).map_err(|e| e.to_string())?;
     let mut buf = Vec::new();
@@ -547,7 +554,7 @@ pub fn http_get_json_loopback(port: u16, path: &str) -> Result<serde_json::Value
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => break,
             Err(ref e) if e.kind() == std::io::ErrorKind::ConnectionReset && !buf.is_empty() => break,
-            Err(e) => return Err(format!("read: {}", e)),
+            Err(e) => return Err(format!("读取本地 CDP 端口响应失败: {}", e)),
         }
     }
     let text = String::from_utf8_lossy(&buf);

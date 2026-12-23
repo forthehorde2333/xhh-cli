@@ -122,7 +122,7 @@ async fn sms_verify_rejects_mismatched_userid() {
     let srv = spawn_mock(|_, _| (200, vec![], serde_json::json!({"status":"ok","result":{"pkey":"PK1","profile":{"heybox_id":111},"account_detail":{"userid":222}}}).to_string()));
     let client = Client::with_cookie_and_base_url(None, &srv.base_url);
     let err = sms_verify(&client, std::env::temp_dir().join("xhh-unused").as_path(), "13800138000", "123456").await.unwrap_err();
-    assert!(err.contains("校验失败"), "{}", err);
+    assert!(err.to_string().contains("校验失败"), "{}", err);
 }
 
 #[tokio::test]

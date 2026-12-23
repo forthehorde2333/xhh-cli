@@ -58,7 +58,7 @@ pub fn search_exit_code(total: usize) -> u8 {
     if total == 0 { 4 } else { 0 }
 }
 
-pub const USAGE: &str = "用法:\n  xhh-cli search <关键词> [--type link|game|user|general] [--limit N] [--offset N] [--sort-filter S] [--time-range S] [--json]\n  xhh-cli comments <link_id> [--page N] [--limit N] [--sort hot|new] [--json]\n  xhh-cli login <qr|send|verify|sms|2fa|status|import-cookie>（见 xhh-cli login --help）\n  xhh-cli logout [--all] [--json]\n  xhh-cli comment <link_id> --text 内容 [--reply ID] [--root ID] [--img URL]... [--yes] [--json]\n  xhh-cli like <link_id> [--undo] [--yes] [--json]\n  xhh-cli fav <link_id> [--undo] [--folder ID] [--yes] [--json]\n  xhh-cli like-comment <comment_id> [--link <link_id>] [--yes] [--json]  （不支持取消）\n  xhh-cli upload <图片路径>... [--yes] [--json]\n  xhh-cli limits [--json]\n  xhh-cli vote <link_id> --options id1,id2 [--yes] [--json]\n  xhh-cli coin <link_id> [--undo] [--yes] [--json]\n  xhh-cli post --title 标题 --text 正文 [--topic ID]... [--img 本地图]... [--link-tag 27] [--yes] [--json]\n  xhh-cli check\n  xhh-cli --selftest\n";
+pub const USAGE: &str = "用法:\n  xhh-cli search <关键词> [--type link|game|user|general] [--limit N] [--offset N] [--sort-filter S] [--time-range S] [--json]\n  xhh-cli comments <link_id> [--page N] [--limit N] [--sort hot|new] [--json]\n  xhh-cli login <qr|send|verify|sms|2fa|status|import-cookie>（见 xhh-cli login --help）\n  xhh-cli logout [--all] [--json]\n  xhh-cli comment <link_id> --text 内容 [--reply ID] [--root ID] [--img URL]... [--yes] [--json]\n  xhh-cli like <link_id> [--undo] [--yes] [--json]\n  xhh-cli fav <link_id> [--undo] [--folder ID] [--yes] [--json]\n  xhh-cli like-comment <comment_id> [--link <link_id>] [--yes] [--json]  （不支持取消）\n  xhh-cli upload <图片路径>... [--yes] [--json]\n  xhh-cli limits [--json]\n  xhh-cli vote <link_id> --options id1,id2 [--yes] [--json]\n  xhh-cli coin <link_id> [--undo] [--yes] [--json]\n  xhh-cli post --title 标题 --text 正文 [--topic ID]... [--img 本地图]... [--yes] [--json]\n  xhh-cli check\n  xhh-cli --selftest\n";
 
 pub const LOGIN_USAGE: &str = "登录与凭据命令:\n  xhh-cli login qr [--timeout <秒>] [--json]              扫码登录（终端二维码 + 链接）\n  xhh-cli login send <手机号> [--json]                     发送短信验证码\n  xhh-cli login verify <手机号> <验证码> [--json]          短信验证码登录\n  xhh-cli login sms [--json]                               交互式短信登录（隐藏输入验证码）\n  xhh-cli login 2fa <验证码> [--json]                      两步验证（need_google_check 后继续）\n  xhh-cli login token [--json]                             用本机 Chrome/Edge 补风控 cookie x_xhh_tokenid\n  xhh-cli login status [--json]                            查看当前登录状态\n  xhh-cli login import-cookie [--stdin] [cookie串] [--json] 导入 cookie 字符串\n  xhh-cli logout [--all] [--json]                          清除本机登录 cookie（默认保留风控 token，--all 全清）\n";
 
@@ -357,7 +357,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
             let mut text: Option<String> = None;
             let mut topics: Vec<String> = Vec::new();
             let mut imgs: Vec<std::path::PathBuf> = Vec::new();
-            let mut link_tag = "27".to_string();
+            let link_tag = "27".to_string();
             let mut yes = false;
             let mut json = false;
             let mut i = 1;
@@ -367,7 +367,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
                     "--text" => { i += 1; text = Some(args.get(i).ok_or_else(|| err("--text 缺少值"))?.clone()); }
                     "--topic" => { i += 1; topics.push(args.get(i).ok_or_else(|| err("--topic 缺少值"))?.clone()); }
                     "--img" => { i += 1; imgs.push(std::path::PathBuf::from(args.get(i).ok_or_else(|| err("--img 缺少值"))?)); }
-                    "--link-tag" => { i += 1; link_tag = args.get(i).ok_or_else(|| err("--link-tag 缺少值"))?.clone(); }
+                    "--link-tag" => return Err(err("link_tag 已固定为 27（社区），不支持 --link-tag 自定义")),
                     "--yes" => yes = true,
                     "--json" => json = true,
                     other => return Err(err(&format!("未知参数 {}", other))),
