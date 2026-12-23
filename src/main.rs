@@ -563,33 +563,106 @@ fn main() -> ExitCode {
                 println!("XHH_HOME = {}", home.display());
                 ExitCode::SUCCESS
             }
-            Command::Search { q, search_type, limit, offset, sort_filter, time_range, json } => {
-                let client = Client::with_local_cookie_header(&home_path());
+            Command::Search { q, search_type, limit, offset, sort_filter, time_range, json, with_comments, comment_top } => {
+                let home = home_path();
+                let client = Client::with_local_cookie_header(&home);
                 match api::search(&client, &q, &search_type, limit, offset, &sort_filter, &time_range).await {
                     Err(e) => {
                         if json { println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()})); }
                         eprintln!("接口/网络错误: {}", e);
                         ExitCode::from(e.exit_code() as u8)
                     }
-                    Ok(r) => {
+                    Ok(mut r) => {
                         let code = xhh_cli::cli::search_exit_code(r.total);
                         if code != 0 {
                             eprintln!("没有结果，换个更短的词试试");
                             return ExitCode::from(code);
                         }
+                        if with_comments {
+                            let has_login = xhh_cli::cookie::load_store(&home).get("user_pkey").map(|s| !s.is_empty()).unwrap_or(false);
+                            let max_posts = if has_login { 5 } else { 3 };
+                            if !has_login {
+                                eprintln!("提示：当前未登录，仅对前 {} 条结果拉取评论以避免匿名风控，建议先运行 login qr", max_posts);
+                            }
+                            let top_n = comment_top.clamp(1, 5);
+                            let mut fetched = 0usize;
+                            for it in r.items.iter_mut() {
+                                if fetched >= max_posts { break; }
+                                if it.linkid <= 0 { continue; }
+                                fetched += 1;
+                                match api::comments(&client, &it.linkid.to_string(), 1, top_n, "hot").await {
+                                    Ok(cr) => {
+                                        let mut cs = cr.comments;
+                                        cs.truncate(top_n as usize);
+                                        it.top_comments = cs;
+                                    }
+                                    Err(e) if e.exit_code() == 5 || e.exit_code() == 6 => {
+                                        it.comments_error = Some(e.to_string());
+                                        r.partial = Some(true);
+                                        if json {
+                                            println!("{}", serde_json::to_string(&r).unwrap_or_default());
+                                        } else {
+                                            let dir = store::save_search(&r, &q).ok();
+                                            if let Some(ref d) = dir { eprintln!("[已落盘部分结果] {}", d.display()); }
+                                            print_search_human(&r, std::path::Path::new(""));
+                                        }
+                                        eprintln!("拉取第 {} 帖评论触发风控/限流，已停止后续请求: {}", fetched, e);
+                                        if !json { eprintln!("已保存部分结果到本地"); }
+                                        return ExitCode::from(e.exit_code() as u8);
+                                    }
+                                    Err(e) => {
+                                        it.comments_error = Some(e.to_string());
+                                    }
+                                }
+                            }
+                        }
                         let dir = store::save_search(&r, &q);
                         match dir {
                             Err(e) => { eprintln!("落盘失败: {}", e); ExitCode::from(1) }
                             Ok(dir) => {
-                                if json {
-                                    println!("{}", serde_json::to_string(&r).unwrap_or_default());
-                                } else {
-                                    print_search_human(&r, &dir);
-                                }
+                                if json { println!("{}", serde_json::to_string(&r).unwrap_or_default()); }
+                                else { print_search_human(&r, &dir); }
                                 ExitCode::SUCCESS
                             }
                         }
                     }
+                }
+            }
+            Command::Read { link_id, with_comments, comment_top, json } => {
+                let client = Client::with_local_cookie_header(&home_path());
+                match xhh_cli::api::fetch_link_tree_value(&client, &link_id, 20).await {
+                    Ok(res) => {
+                        let link = res.get("link").cloned().unwrap_or(serde_json::Value::Null);
+                        if link.is_null() || (link.as_object().map(|o| o.is_empty()).unwrap_or(false)) {
+                            return write_json_err("帖子不存在或已被删除", 1, json, "");
+                        }
+                        let pc = xhh_cli::post_content::parse_post_content(&link, &link_id);
+                        if json {
+                            let mut v = serde_json::to_value(&pc).unwrap_or_default();
+                            v["ok"] = serde_json::json!(true);
+                            println!("{}", v);
+                            return ExitCode::SUCCESS;
+                        }
+                        println!("[dir] read 结果（JSON 可加 --json）");
+                        println!("标题: {}", pc.title);
+                        println!("link_id: {} | 类型: {} | 发布时间: {}", pc.link_id, pc.kind, pc.create_at);
+                        if !pc.text.is_empty() { println!("正文:\n{}", pc.text); }
+                        for im in &pc.images { println!("图片: {}", im.url); }
+                        if let Some(v) = &pc.video { println!("视频: {}", v); }
+                        if with_comments {
+                            match api::comments(&client, &link_id, 1, comment_top.clamp(1, 5), "hot").await {
+                                Ok(cr) => {
+                                    println!("评论摘要（前 {} 条）:", comment_top.clamp(1, 5));
+                                    for (i, c) in cr.comments.iter().take(comment_top.clamp(1, 5) as usize).enumerate() {
+                                        println!("  {}. {}: {}", i + 1, c.author, c.content);
+                                    }
+                                }
+                                Err(e) => eprintln!("拉取评论失败: {}（退出码 {}）", e, e.exit_code()),
+                            }
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => client_err_exit(e, json),
                 }
             }
             Command::Comments { link_id, page, limit, sort, json } => {

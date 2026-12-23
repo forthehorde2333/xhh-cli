@@ -14,6 +14,7 @@ pub enum Command {
     Games { offset: u32, limit: u32, json: bool },
     Review { appid: String, limit: u32, offset: u32, json: bool },
     GameDetail { appid: String, json: bool },
+    Read { link_id: String, with_comments: bool, comment_top: u32, json: bool },
     Post { title: String, text: String, topics: Vec<String>, imgs: Vec<std::path::PathBuf>, yes: bool, json: bool },
     Upload { paths: Vec<std::path::PathBuf>, yes: bool, json: bool },
     Search {
@@ -24,6 +25,8 @@ pub enum Command {
         sort_filter: String,
         time_range: String,
         json: bool,
+        with_comments: bool,
+        comment_top: u32,
     },
     Comments {
         link_id: String,
@@ -309,6 +312,29 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
             }
             Ok(Command::Review { appid, limit: limit.min(50), offset, json })
         }
+        "read" => {
+            let mut input: Option<String> = None;
+            let mut with_comments = false;
+            let mut comment_top: u32 = 3;
+            let mut json = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--with-comments" => with_comments = true,
+                    "--comment-top" => { i += 1; comment_top = parse_u32("--comment-top", args.get(i))?.clamp(1, 5); }
+                    "--json" => json = true,
+                    other if other.starts_with("--") => return Err(err(&format!("未知参数 {}", other))),
+                    other => {
+                        if input.is_none() { input = Some(other.to_string()); }
+                        else { return Err(err(&format!("多余参数 {}", other))); }
+                    }
+                }
+                i += 1;
+            }
+            let input = input.ok_or_else(|| err("read 需要 <link_id 或分享链接>"))?;
+            let link_id = crate::post_content::extract_link_id(&input).map_err(|e| err(&e))?;
+            Ok(Command::Read { link_id, with_comments, comment_top, json })
+        }
         "game-detail" => {
             let mut appid: Option<String> = None;
             let mut json = false;
@@ -336,6 +362,8 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
             let mut sort_filter = String::new();
             let mut time_range = String::new();
             let mut json = false;
+            let mut with_comments = false;
+            let mut comment_top: u32 = 3;
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
@@ -360,6 +388,8 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
                         time_range = v.clone();
                     }
                     "--json" => json = true,
+                    "--with-comments" => with_comments = true,
+                    "--comment-top" => { i += 1; comment_top = parse_u32("--comment-top", args.get(i))?.clamp(1, 5); },
                     other if other.starts_with("--") => return Err(err(&format!("未知参数 {}", other))),
                     other => {
                         if q.is_none() { q = Some(other.to_string()); }
@@ -369,7 +399,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
                 i += 1;
             }
             let q = q.ok_or_else(|| err(&format!("search 需要 <关键词>\n\n{}", USAGE)))?;
-            Ok(Command::Search { q, search_type, limit, offset, sort_filter, time_range, json })
+            Ok(Command::Search { q, search_type, limit, offset, sort_filter, time_range, json, with_comments, comment_top })
         }
         "comments" => {
             let mut link_id: Option<String> = None;

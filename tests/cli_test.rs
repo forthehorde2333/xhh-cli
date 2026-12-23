@@ -44,7 +44,7 @@ fn search_bad_limit_is_param_error() {
 #[test]
 fn search_defaults() {
     match parse_args(&args(&["search", "艾尔登法环"])).unwrap() {
-        Command::Search { q, search_type, limit, offset, sort_filter, time_range, json } => {
+        Command::Search { q, search_type, limit, offset, sort_filter, time_range, json, .. } => {
             assert_eq!(q, "艾尔登法环");
             assert_eq!(search_type, "link");
             assert_eq!(limit, 20);
