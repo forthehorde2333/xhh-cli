@@ -454,6 +454,33 @@ impl Drop for BrowserGuard {
     }
 }
 
+
+fn send_ws_nonblocking<S>(ws: &mut tungstenite::WebSocket<S>, msg: tungstenite::Message) -> Result<(), tungstenite::Error>
+where
+    S: std::io::Read + std::io::Write,
+{
+    match ws.send(msg) {
+        Ok(()) => Ok(()),
+        Err(tungstenite::Error::Io(ref e)) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
+            // tungstenite 0.30 send = write + flush，WouldBlock 时消息已入写缓冲，循环 flush 直至发出
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                match ws.flush() {
+                    Ok(()) => return Ok(()),
+                    Err(tungstenite::Error::Io(ref fe)) if fe.kind() == std::io::ErrorKind::WouldBlock || fe.kind() == std::io::ErrorKind::TimedOut => {
+                        if std::time::Instant::now() >= deadline {
+                            return Err(tungstenite::Error::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "CDP flush 超时")));
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(other) => return Err(other),
+                }
+            }
+        }
+        Err(other) => Err(other),
+    }
+}
+
 struct CdpClient {
     ws: tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
     next_id: u64,
@@ -467,7 +494,7 @@ impl CdpClient {
         if let Some(sid) = session_id {
             msg["sessionId"] = serde_json::Value::String(sid.to_string());
         }
-        self.ws.send(tungstenite::Message::Text(msg.to_string().into())).map_err(|e| format!("CDP 发送 {} 失败: {}", method, e))?;
+        send_ws_nonblocking(&mut self.ws, tungstenite::Message::Text(msg.to_string().into())).map_err(|e| format!("CDP 发送 {} 失败: {}", method, e))?;
         Ok(id)
     }
 

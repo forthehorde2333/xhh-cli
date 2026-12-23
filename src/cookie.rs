@@ -257,6 +257,11 @@ pub fn redact_secrets(text: &str) -> String {
                             }
                             j += ch.len_utf8();
                         } else {
+                            if ch == '\\' && j + 1 < b.len() && (b[j + 1] == b'"' || b[j + 1] == b'\'') {
+                                // 跳过 JSON 字符串内嵌的转义引号对，避免被误判为值结束引号
+                                j += 2;
+                                continue;
+                            }
                             if ch == ';' || ch == '&' || ch.is_whitespace() || ch == '"' || ch == '\'' || ch == ',' || ch == '}' || ch == ']' {
                                 break;
                             }

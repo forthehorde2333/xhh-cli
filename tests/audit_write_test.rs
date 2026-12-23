@@ -56,7 +56,10 @@ fn write_result_json_shape_snapshot() {
         let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
         assert_eq!(v["action"], action);
         assert_eq!(v["dry_run"], false);
+        assert_eq!(v["ok"], true);
         assert_eq!(v["preview"], serde_json::Value::Null);
+        assert!(v.get("comment_id").is_some() && v.get("msg").is_some(), "missing WriteResult keys: {}", v);
+        assert!(v["msg"].is_string());
         if action == "comment" {
             assert_eq!(v["comment_id"], "C_999");
         }

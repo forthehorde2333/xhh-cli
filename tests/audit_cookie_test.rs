@@ -173,3 +173,21 @@ fn qr_cancel_clears_pending_file() {
     assert!(!home.join(".xhh-pending-login.json").exists(), "pending file not cleared");
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[tokio::test]
+async fn persist_cookies_does_not_overwrite_newer_disk_values_from_other_process() {
+    let srv = spawn_mock(|_, _| (200, vec![("Set-Cookie".to_string(), "x_xhh_tokenid=TOK_C; Path=/".to_string())], r#"{"status":"ok","result":{}}"#.to_string()));
+    let home = tmp_home("mp");
+    save_store(&home, &CookieJar::parse("user_pkey=PK_OLD; heybox_id=111"), None).unwrap();
+    // 本进程 Client 持有旧内存 cookie
+    let c = Client::with_cookie_and_base_url(Some("user_pkey=PK_OLD; heybox_id=111".to_string()), &srv.base_url).with_persist(&home);
+    // 模拟另一进程/登录流程把磁盘更新为新账号 PK_NEW
+    save_store(&home, &CookieJar::parse("user_pkey=PK_NEW; heybox_id=222"), None).unwrap();
+    // 本 Client 收到一个普通风控 Set-Cookie，落盘时不能把磁盘 user_pkey=PK_NEW 盖回旧 PK_OLD
+    let _ = c.get_json_typed("/ping", &[]).await.unwrap();
+    let disk = load_store(&home);
+    assert_eq!(disk.get("user_pkey"), Some("PK_NEW"), "stale memory overwrote newer disk user_pkey");
+    assert_eq!(disk.get("heybox_id"), Some("222"));
+    assert_eq!(disk.get("x_xhh_tokenid"), Some("TOK_C"));
+    let _ = std::fs::remove_dir_all(&home);
+}

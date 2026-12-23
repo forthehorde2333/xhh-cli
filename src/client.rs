@@ -322,18 +322,14 @@ impl Client {
         if set_cookies.is_empty() {
             return;
         }
-        let mut jar = match self.cookie_header() {
-            Some(h) => CookieJar::parse(&h),
-            None => CookieJar::default(),
-        };
-        if let Some(ref home) = self.persist_home {
-            let disk = load_store(home);
-            for (k, v) in &disk.pairs {
-                if jar.get(k).is_none() {
-                    jar.set(k, v);
-                }
+        let mut jar = if let Some(ref home) = self.persist_home {
+            load_store(home)
+        } else {
+            match self.cookie_header() {
+                Some(h) => CookieJar::parse(&h),
+                None => CookieJar::default(),
             }
-        }
+        };
         for sc in set_cookies {
             jar.absorb_set_cookie(sc);
         }

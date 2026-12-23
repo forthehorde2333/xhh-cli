@@ -59,3 +59,11 @@ fn p_redact_never_panics_on_utf8_and_keeps_json_valid() {
         assert!(out.is_char_boundary(0) || out.is_ascii() || !out.is_empty() || out.is_empty());
     }
 }
+
+#[test]
+fn redact_unquoted_value_with_escaped_quote_does_not_leak() {
+    // 场景：JSON 字符串字段内包含 token=xxx\"yyy 文本
+    let raw = r#"{"msg":"token=SECRET_HEAD_111\"TAIL_SECRET_222","other":1}"#;
+    let out = redact_secrets(raw);
+    assert!(!out.contains("TAIL_SECRET_222"), "unquoted escaped quote leaked: {}", out);
+}
