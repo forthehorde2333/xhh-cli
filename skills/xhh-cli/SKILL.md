@@ -25,10 +25,11 @@ xhh-cli search "艾尔登法环" --type general --limit 10
 # 看某个帖子的评论树（含楼中楼）
 xhh-cli comments 198769120 --limit 20 --sort hot
 
-# 读帖子正文与图（支持帖子 ID 或分享 URL）
+# 读帖子正文与图（支持帖子 ID 或分享 URL；加 --with-comments 顺带返回热门评论）
 xhh-cli read 198769120 --json
+xhh-cli read 198769120 --with-comments --json
 
-# 搜帖子顺带拉热门评论（最多登录5帖/匿名3帖，遇风控立即停止）
+# 搜帖子顺带拉热门评论（仅支持默认 type=link，不能与 --type game/user 同用；最多登录5帖/匿名3帖，遇风控立即停止）
 xhh-cli search "黑神话悟空" --with-comments --comment-top 3
 
 # 本人游戏库（需登录）与游戏评测（只读）
@@ -41,13 +42,14 @@ xhh-cli md-render --file article.md
 xhh-cli post --title "体验总结" --md-file article.md
 # MCP 接入（默认只读 8 工具；写工具在 MCP 内也只预览不实发）
 # 在 MCP 配置中 command 填 xhh-cli，args 填 ["mcp"]（或 ["mcp","--allow-write"]）
+# 当用户说「接入 Claude / Cursor / 配置 MCP」时，建议添加以上 MCP 配置；MCP 内写工具只返回 dry-run 预览，实发必须回到终端用 CLI 加 --yes
 
 # 自检 / 检查
 xhh-cli --selftest
 xhh-cli check
 ```
 
-输出：每次调用在 `$XHH_HOME`（默认 `~/.xhh-cli`）下新建目录，写 `results.json` + `list.md`（评论写 `comments.json`）。终端会打印 `[dir] <路径>` 与清单；终端最多显示前 20 条，其余提示见 `results.json` / `comments.json`（完整内容始终落盘）。
+输出：每次 `search` / `comments` 调用在 `$XHH_HOME`（默认 `~/.xhh-cli`）下新建目录，写 `results.json` + `list.md`（评论写 `comments.json`）；`read` 写入 `$XHH_HOME/read-<link_id>-<时间戳>/post.json`。终端会打印 `[dir] <路径>` 与清单；终端最多显示前 20 条，完整内容以落盘文件为准。
 
 ## 互动写操作（只有用户明确要求时才用）
 
@@ -98,8 +100,8 @@ xhh-cli check
 
 - 匿名可用；帖子完整正文可用 `xhh-cli read <link_id>` 获取。
 - `/bbs/web/link/detail` 返回「请使用 APP 查看」，只能取搜索结果里的标题/摘要/作者/图片。
-- 视频帖不解析视频内容。
-- 搜索无结果或扫码超时/取消时退出码 4；参数错误退出码 2；网络/接口/未登录错误退出码 1；触发风控 `show_captcha` 退出码 5。
+- 视频帖会返回视频地址、封面与尺寸信息（`video` 字段），但不解析视频画面/语音内容。
+- 退出码速查：`0` 成功或预览、`1` 网络/业务/未登录错误、`2` 参数错误、`4` 搜索无结果或扫码超时/取消、`5` 触发验证码风控（`show_captcha`）、`6` 频率限制（HTTP 429）或触发写冷却保护。
 - `--type user` 返回用户列表（`users[]`：userid / username / avatar / follower_count）。
 - `search` 的 `--sort-filter` / `--time-range` 默认空串（接口默认排序/不限时间）；`comments` 的 `--sort` 为 `hot|new`。
 
@@ -111,6 +113,6 @@ xhh-cli check
 
 ## 不要用于
 
-- 不要用于需要登录态的帖子正文（匿名拿不到）。
+- 不要用 `read` 反复重试读取私密/已删除/仅 App 特定可见或返回登录限制的帖子；遇到报错如实告知用户，不要绕过。
 - 不要高频请求（遵守平台协议，别刷接口）。
 - 不要把它当通用搜索引擎替代品：游戏/社区类才查它。
