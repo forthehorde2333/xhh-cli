@@ -261,6 +261,7 @@ async fn run_login_qr(home: &std::path::Path, timeout_override: u64, json: bool)
                     return ExitCode::SUCCESS;
                 }
                 eprintln!("\n扫码确认成功，但未能建立登录态，请重试");
+                auth::clear_pending(home);
                 return ExitCode::from(1);
             }
             Ok(auth::QrPoll::Need2fa) => {
@@ -271,10 +272,12 @@ async fn run_login_qr(home: &std::path::Path, timeout_override: u64, json: bool)
             }
             Ok(auth::QrPoll::Expired) => {
                 eprintln!("\n二维码已失效");
+                auth::clear_pending(home);
                 return ExitCode::from(4);
             }
             Ok(auth::QrPoll::Cancelled(msg)) => {
                 eprintln!("\n扫码登录已取消或二维码失效: {}", msg);
+                auth::clear_pending(home);
                 return ExitCode::from(4);
             }
             Err(e) => {
@@ -287,6 +290,7 @@ async fn run_login_qr(home: &std::path::Path, timeout_override: u64, json: bool)
         }
         if std::time::Instant::now() >= deadline {
             eprintln!("\n扫码超时，二维码已过期，请重新执行 login qr");
+            auth::clear_pending(home);
             return ExitCode::from(4);
         }
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;

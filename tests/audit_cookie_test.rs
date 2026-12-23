@@ -102,3 +102,75 @@ fn save_store_unchanged_skips_write_and_concurrent_no_tmp_left() {
     assert_eq!(entries.len(), 1, "leftover files: {:?}", entries.iter().map(|e| e.file_name()).collect::<Vec<_>>());
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn switch_account_login_removes_old_identity_but_keeps_risk_token() {
+    let home = tmp_home("switch");
+    let a = CookieJar::parse("user_pkey=PK_A; pkey=PK_A; heybox_id=111; user_heybox_id=111; nickname=AliceOld; level=9; x_xhh_tokenid=RISK_KEEP_1");
+    save_store(&home, &a, None).unwrap();
+    let merged = xhh_cli::auth::merge_login_session_fresh(&home, &CookieJar::parse("user_pkey=PK_B; heybox_id=222"), &["avatar=https://a/2.jpg; Path=/".into()]);
+    for j in [&merged, &load_store(&home)] {
+        assert_eq!(j.get("user_pkey"), Some("PK_B"));
+        assert_eq!(j.get("heybox_id"), Some("222"));
+        assert_eq!(j.get("nickname"), None);
+        assert_eq!(j.get("level"), None);
+        assert_eq!(j.get("x_xhh_tokenid"), Some("RISK_KEEP_1"));
+        assert_eq!(j.get("avatar"), Some("https://a/2.jpg"));
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn merge_risk_token_never_writes_or_overrides_any_login_key() {
+    use xhh_cli::cookie::LOGIN_COOKIE_NAMES;
+    use xhh_cli::auth::merge_risk_token_preserving_login;
+    let mut tj = CookieJar::default();
+    for k in LOGIN_COOKIE_NAMES {
+        tj.set(k, "EVIL");
+    }
+    tj.set("x_xhh_tokenid", "TOK_NEW");
+    tj.set("extra_risk", "R");
+
+    let mut local1 = CookieJar::default();
+    for (i, k) in LOGIN_COOKIE_NAMES.iter().enumerate().take(4) {
+        let _ = i;
+        local1.set(k, "GOOD");
+    }
+    merge_risk_token_preserving_login(&mut local1, &tj);
+    for k in LOGIN_COOKIE_NAMES.iter().take(4) {
+        assert_eq!(local1.get(k), Some("GOOD"));
+    }
+    for k in LOGIN_COOKIE_NAMES.iter().skip(4) {
+        assert_eq!(local1.get(k), None);
+    }
+    assert_eq!(local1.get("x_xhh_tokenid"), Some("TOK_NEW"));
+    assert_eq!(local1.get("extra_risk"), Some("R"));
+
+    let mut local2 = CookieJar::default();
+    merge_risk_token_preserving_login(&mut local2, &tj);
+    for k in LOGIN_COOKIE_NAMES {
+        assert_eq!(local2.get(k), None, "leaked {}", k);
+    }
+}
+
+#[test]
+fn qr_cancel_clears_pending_file() {
+    let srv = spawn_mock(|_, req| {
+        if req.path.contains("get_qrcode_url") {
+            (200, vec![], r#"{"status":"ok","result":{"qr_url":"https://api.xiaoheihe.cn/account/qr_login/?qr=testuuid123&app=web","expire":120}}"#.to_string())
+        } else {
+            (200, vec![], r#"{"status":"ok","result":{"error":"cancel"}}"#.to_string())
+        }
+    });
+    let home = tmp_home("qrcancel");
+    std::fs::write(home.join(".xhh-pending-login.json"), "{\"kind\":\"2fa\"}").unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_xhh-cli"))
+        .env("XHH_HOME", &home)
+        .env("XHH_API_BASE_URL", &srv.base_url)
+        .args(["login", "qr", "--timeout", "5", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(4), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    assert!(!home.join(".xhh-pending-login.json").exists(), "pending file not cleared");
+    let _ = std::fs::remove_dir_all(&home);
+}

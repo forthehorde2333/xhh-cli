@@ -8,7 +8,7 @@ use rsa::pkcs8::DecodePublicKey;
 use rsa::Pkcs1v15Encrypt;
 
 use crate::client::{envelope_result, Client, ClientError};
-use crate::cookie::{clear_login, cookie_store_path, load_store, save_store, CookieJar};
+use crate::cookie::{LOGIN_COOKIE_NAMES, clear_login, cookie_store_path, load_store, save_store, CookieJar};
 
 pub const PHONE_RSA_PUBLIC_KEY_PEM: &str = "-----BEGIN PUBLIC KEY-----\nMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDZgjVwAiKTjZ55nG+mW6r3TSU4\nECvNYqDMIS/bhCj2QaH5GI/KZb2TBp+CBvUj9SLFnmJQ0kzHzHoGZCQ88VevCffF\n7JePGF9cmKQqotlfTKbV4oxV5iLz7JSG6b/Vg7AXtrTolNtWsa8HiB0tI0YClYaQ\nlOXm4UxLeSxQwSFETwIDAQAB\n-----END PUBLIC KEY-----";
 
@@ -203,13 +203,21 @@ pub async fn restore_login_envelope(client: &Client) -> Result<(serde_json::Valu
     client.request_raw("GET", "/account/restore_login", &[], None).await
 }
 
-pub fn merge_set_cookies_and_persist(home: &Path, jar: &CookieJar, set_cookies: &[String]) -> CookieJar {
+pub fn merge_login_session_fresh(home: &Path, base_jar: &CookieJar, set_cookies: &[String]) -> CookieJar {
     let mut merged = load_store(home);
-    merged.merge_from(jar);
+    for k in LOGIN_COOKIE_NAMES {
+        merged.remove(k);
+    }
+    merged.merge_from(base_jar);
     for sc in set_cookies {
         merged.absorb_set_cookie(sc);
     }
+    let _ = save_store(home, &merged, None);
     merged
+}
+
+pub fn merge_set_cookies_and_persist(home: &Path, jar: &CookieJar, set_cookies: &[String]) -> CookieJar {
+    merge_login_session_fresh(home, jar, set_cookies)
 }
 
 pub async fn finalize_login_session(client: &Client, home: &Path, base_jar: &CookieJar, fallback_profile: &serde_json::Value) -> (CookieJar, serde_json::Value) {
@@ -217,10 +225,10 @@ pub async fn finalize_login_session(client: &Client, home: &Path, base_jar: &Coo
         let home = home.to_path_buf();
         let base = base_jar.clone();
         let fb = fallback_profile.clone();
-        let c = Client::with_cookie_and_base_url(Some(base.to_header()), &client.base_url).with_persist(&home);
+        let c = Client::with_cookie_and_base_url(Some(base.to_header()), &client.base_url);
         match restore_login_envelope(&c).await {
             Ok((env, sc)) => {
-                let mut merged = merge_set_cookies_and_persist(&home, &base, &sc);
+                let mut merged = merge_login_session_fresh(&home, &base, &sc);
                 let res = envelope_result(env.clone()).unwrap_or(fb.clone());
                 let hbid = res.get("heybox_id").or_else(|| res.get("profile").and_then(|p| p.get("heybox_id"))).or_else(|| res.get("account_detail").and_then(|d| d.get("userid"))).or_else(|| fb.get("profile").and_then(|p| p.get("heybox_id"))).or_else(|| fb.get("heybox_id")).map(|v| match v {
                     serde_json::Value::String(s) => s.clone(),
@@ -234,12 +242,10 @@ pub async fn finalize_login_session(client: &Client, home: &Path, base_jar: &Coo
                     merged.set("nickname", nick);
                 }
                 let _ = save_store(&home, &merged, None);
-                let _ = merged.has_user_pkey();
                 (merged, res)
             }
             Err(_) => {
-                let merged = merge_set_cookies_and_persist(&home, &base, &[]);
-                let _ = save_store(&home, &merged, None);
+                let merged = merge_login_session_fresh(&home, &base, &[]);
                 (merged, fb)
             }
         }
@@ -432,8 +438,9 @@ pub fn filter_xhh_cookies(cookies_json: &serde_json::Value) -> CookieJar {
 
 pub fn merge_risk_token_preserving_login(local: &mut CookieJar, token_jar: &CookieJar) {
     let mut filtered = token_jar.clone();
-    filtered.remove("user_pkey");
-    filtered.remove("pkey");
+    for k in LOGIN_COOKIE_NAMES {
+        filtered.remove(k);
+    }
     local.merge_from(&filtered);
 }
 
