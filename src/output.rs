@@ -17,6 +17,10 @@ pub struct Item {
     pub share_url: String,
     pub imgs: Vec<String>,
     pub hashtags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub top_comments: Vec<Comment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +50,8 @@ pub struct SearchResult {
     pub games: Vec<Game>,
     #[serde(default)]
     pub users: Vec<User>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,6 +138,8 @@ fn parse_link_item(info: &Value) -> Item {
         share_url: as_str(info.get("share_url").unwrap_or(&Value::Null)),
         imgs: str_vec(info.get("imgs").unwrap_or(&Value::Null)),
         hashtags: hashtag_vec(info.get("hashtags").unwrap_or(&Value::Null)),
+        top_comments: Vec::new(),
+        comments_error: None,
     }
 }
 
@@ -250,6 +258,7 @@ pub fn parse_search_value(root: &Value, search_type: &str) -> Result<SearchResul
         items,
         games,
         users,
+        partial: None,
     })
 }
 
