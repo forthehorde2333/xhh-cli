@@ -427,6 +427,8 @@ fn main() -> ExitCode {
             Command::Login(c) => run_login_cmd(c).await,
             Command::Comment { .. } | Command::Like { .. } | Command::Fav { .. } | Command::LikeComment { .. } => run_write_cmd(&cmd).await,
             Command::Upload { .. } => run_upload_cmd(&cmd).await,
+            Command::Limits { json } => run_limits_cmd(json).await,
+            Command::Post { .. } => run_post_cmd(&cmd).await,
             Command::Logout { all, json } => {
                 match auth::logout_local(&home_path(), all) {
                     Ok(()) => {
@@ -568,5 +570,97 @@ async fn run_upload_cmd(cmd: &Command) -> ExitCode {
             }
             ExitCode::from(if is_captcha { 5 } else { 1 })
         }
+    }
+}
+
+async fn run_limits_cmd(json: bool) -> ExitCode {
+    let home = home_path();
+    let (_, client) = match load_login_client(&home, json) { Ok(v) => v, Err(c) => return c };
+    match xiaoheihe_search::write_api::get_post_limits(&client).await {
+        Ok(res) => {
+            if json { println!("{}", serde_json::json!({"ok":true,"limits":res})); }
+            else { println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default()); }
+            ExitCode::SUCCESS
+        }
+        Err(e) => client_err_exit(e, json),
+    }
+}
+
+async fn run_post_cmd(cmd: &Command) -> ExitCode {
+    use xiaoheihe_search::write_api as w;
+    let (title, text, topics, imgs, link_tag, yes, json) = match cmd {
+        Command::Post { title, text, topics, imgs, link_tag, yes, json } => (title, text, topics, imgs, link_tag, *yes, *json),
+        _ => return ExitCode::from(2),
+    };
+    // 先本地校验图片存在与格式（dry-run 也校验，不联网）
+    let mut local_info = Vec::new();
+    for p in imgs {
+        if let Err(e) = w::image_mime(p) { eprintln!("{}", e); return ExitCode::from(2); }
+        match std::fs::read(p) {
+            Ok(b) => { let (width, height) = w::image_dimensions(&b); local_info.push((p.clone(), width, height)); }
+            Err(e) => { eprintln!("读取图片失败 {}: {}", p.display(), e); return ExitCode::from(2); }
+        }
+    }
+    if !yes {
+        // 用本地占位块生成预览（不进入 post_form_payload 的 url 校验，仅展示结构）
+        let preview_blocks: Vec<serde_json::Value> = std::iter::once(serde_json::json!({"type":"text","text":text}))
+            .chain(local_info.iter().map(|(p, width, height)| serde_json::json!({
+                "type":"img", "url":format!("待上传:{}", p.display()), "width":width, "height":height
+            }))).collect();
+        let desc: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect();
+        let topic_ids = match w::parse_topic_ids(topics) { Ok(t) => t, Err(e) => { eprintln!("{}", e); return ExitCode::from(2); } };
+        if json {
+            println!("{}", serde_json::json!({
+                "action":"post", "dry_run":true, "ok":true, "title":title, "link_tag":link_tag,
+                "words_count":text.chars().count(), "desc":desc, "topic_ids":topic_ids,
+                "blocks":preview_blocks, "local_images":imgs.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+                "msg":"post 预览（未查询 limits、未上传图片）：加 --yes 才会实发"
+            }));
+        } else {
+            println!("[预览 dry_run: true] 加 --yes 后流程：查 limits → 上传 {} 张图 → 发布图文帖", imgs.len());
+            println!("标题: {} (link_tag={})", title, link_tag);
+            println!("字数: {} | 话题: {}", text.chars().count(), topic_ids);
+            println!("正文预览: {}", desc);
+            for (p, _, _) in &local_info { println!("待上传本地图: {}", p.display()); }
+        }
+        return ExitCode::SUCCESS;
+    }
+    // 实发前再次用 post_form_payload 校验非空与 topic 合法性
+    if let Err(e) = w::post_form_payload(title, text, topics, &[]) {
+        eprintln!("{}", e);
+        return ExitCode::from(2);
+    }
+    let home = home_path();
+    let (_, client) = match load_login_client(&home, json) { Ok(v) => v, Err(c) => return c };
+    if let Err(e) = w::get_post_limits(&client).await {
+        return client_err_exit(e, json);
+    }
+    let path_list: Vec<std::path::PathBuf> = local_info.iter().map(|(p, _, _)| p.clone()).collect();
+    let urls = match w::upload_images(&client, &path_list).await {
+        Ok(u) => u,
+        Err(msg) => {
+            eprintln!("{}", xiaoheihe_search::cookie::redact_secrets(&msg));
+            let code = if msg.contains("show_captcha") || msg.contains("风控") { 5 } else { 1 };
+            return ExitCode::from(code);
+        }
+    };
+    let uploaded: Vec<(String, u32, u32)> = urls.into_iter().enumerate().map(|(i, u)| (u, local_info[i].1, local_info[i].2)).collect();
+    let mut form = match w::post_form_payload(title, text, topics, &uploaded) {
+        Ok(f) => f,
+        Err(e) => { eprintln!("{}", e); return ExitCode::from(2); }
+    };
+    for (k, v) in form.iter_mut() { if k == "link_tag" { *v = link_tag.clone(); } }
+    match client.post_form("/bbs/app/api/link/post", &[], &form).await {
+        Ok(res) => {
+            let lid = res.get("link_id").or_else(|| res.get("linkid")).map(|v| match v {
+                serde_json::Value::String(s) => s.clone(),
+                other => other.to_string(),
+            }).unwrap_or_default();
+            if json { println!("{}", serde_json::json!({"ok":true,"action":"post","link_id":lid,"result":res})); }
+            else if !lid.is_empty() { println!("发布成功，帖子 ID: {}", lid); }
+            else { println!("发布成功"); }
+            ExitCode::SUCCESS
+        }
+        Err(e) => client_err_exit(e, json),
     }
 }

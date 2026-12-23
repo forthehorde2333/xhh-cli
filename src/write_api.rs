@@ -253,12 +253,76 @@ fn url_host(base: &str) -> String {
 }
 
 pub async fn upload_images(client: &Client, paths: &[PathBuf]) -> Result<Vec<String>, String> {
+    let cos_override = std::env::var("XHH_COS_BASE_URL_OVERRIDE").ok().filter(|s| !s.trim().is_empty());
+    upload_images_with_override(client, paths, cos_override.as_deref()).await
+}
+
+pub async fn upload_images_with_override(client: &Client, paths: &[PathBuf], cos_override: Option<&str>) -> Result<Vec<String>, String> {
     let mut urls = Vec::with_capacity(paths.len());
     for (idx, p) in paths.iter().enumerate() {
-        match upload_one(client, p, None).await {
+        match upload_one(client, p, cos_override).await {
             Ok(u) => urls.push(u),
             Err(e) => return Err(format!("第 {} 张图片 {} 上传失败（已成功 {} 张，已上传图片不撤回）: {}", idx + 1, p.display(), urls.len(), e)),
         }
     }
     Ok(urls)
+}
+
+pub fn parse_topic_ids(raw: &[String]) -> Result<String, String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in raw {
+        for seg in item.split(',') {
+            let t = seg.trim();
+            if t.is_empty() { continue; }
+            parse_numeric_id(t, "topic_id")?;
+            if !out.iter().any(|x| x == t) { out.push(t.to_string()); }
+        }
+    }
+    Ok(out.join(","))
+}
+
+pub fn post_form_payload(
+    title: &str,
+    body_text: &str,
+    topic_ids: &[String],
+    uploaded: &[(String, u32, u32)],
+) -> Result<Vec<(String, String)>, String> {
+    let link_tag = "27";
+    let title_t = title.trim();
+    if title_t.is_empty() { return Err("帖子标题不能为空".to_string()); }
+    if body_text.trim().is_empty() { return Err("帖子正文不能为空".to_string()); }
+    let topic_str = parse_topic_ids(topic_ids)?;
+    let mut blocks = vec![serde_json::json!({"type":"text","text":body_text})];
+    for (u, w, h) in uploaded {
+        blocks.push(serde_json::json!({"type":"img","url":u,"width":w,"height":h}));
+    }
+    let plain: String = body_text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let desc: String = if plain.is_empty() { title_t.to_string() } else { plain.chars().take(100).collect() };
+    let words_count = body_text.chars().count().to_string();
+    let text_json = serde_json::to_string(&blocks).map_err(|e| e.to_string())?;
+    Ok(vec![
+        ("link_tag".to_string(), link_tag.to_string()),
+        ("text".to_string(), text_json),
+        ("title".to_string(), title_t.to_string()),
+        ("desc".to_string(), desc),
+        ("words_count".to_string(), words_count),
+        ("topic_ids".to_string(), topic_str),
+        ("hashtags".to_string(), "[]".to_string()),
+        ("schedule_ts".to_string(), "0".to_string()),
+        ("view_limit".to_string(), "1".to_string()),
+        ("post_type".to_string(), "1".to_string()),
+        ("original".to_string(), "1".to_string()),
+        ("declaration".to_string(), "0".to_string()),
+    ])
+}
+
+pub async fn get_post_limits(client: &Client) -> Result<serde_json::Value, ClientError> {
+    // 只读接口走 get_json 兼容完整 envelope 解包
+    let env = client.get_json("/bbs/app/profile/post/limits", &[]).await
+        .map_err(|m| if m.contains("show_captcha") { ClientError::CaptchaRequired(m) } else { ClientError::Business(m) })?;
+    envelope_result_pub(env)
+}
+
+pub fn envelope_result_pub(env: serde_json::Value) -> Result<serde_json::Value, ClientError> {
+    crate::client::envelope_result(env)
 }

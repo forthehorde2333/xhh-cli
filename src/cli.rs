@@ -8,6 +8,8 @@ pub struct ArgError {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
+    Limits { json: bool },
+    Post { title: String, text: String, topics: Vec<String>, imgs: Vec<std::path::PathBuf>, link_tag: String, yes: bool, json: bool },
     Upload { paths: Vec<std::path::PathBuf>, yes: bool, json: bool },
     Search {
         q: String,
@@ -54,7 +56,7 @@ pub fn search_exit_code(total: usize) -> u8 {
     if total == 0 { 4 } else { 0 }
 }
 
-pub const USAGE: &str = "用法:\n  xhh-search search <关键词> [--type link|game|user|general] [--limit N] [--offset N] [--sort-filter S] [--time-range S] [--json]\n  xhh-search comments <link_id> [--page N] [--limit N] [--sort hot|new] [--json]\n  xhh-search login <qr|send|verify|sms|2fa|status|import-cookie>（见 xhh-search login --help）\n  xhh-search logout [--all] [--json]\n  xhh-search comment <link_id> --text 内容 [--reply ID] [--root ID] [--img URL]... [--yes] [--json]\n  xhh-search like <link_id> [--undo] [--yes] [--json]\n  xhh-search fav <link_id> [--undo] [--folder ID] [--yes] [--json]\n  xhh-search like-comment <comment_id> [--link <link_id>] [--yes] [--json]  （不支持取消）\n  xhh-search upload <图片路径>... [--yes] [--json]\n  xhh-search check\n  xhh-search --selftest\n";
+pub const USAGE: &str = "用法:\n  xhh-search search <关键词> [--type link|game|user|general] [--limit N] [--offset N] [--sort-filter S] [--time-range S] [--json]\n  xhh-search comments <link_id> [--page N] [--limit N] [--sort hot|new] [--json]\n  xhh-search login <qr|send|verify|sms|2fa|status|import-cookie>（见 xhh-search login --help）\n  xhh-search logout [--all] [--json]\n  xhh-search comment <link_id> --text 内容 [--reply ID] [--root ID] [--img URL]... [--yes] [--json]\n  xhh-search like <link_id> [--undo] [--yes] [--json]\n  xhh-search fav <link_id> [--undo] [--folder ID] [--yes] [--json]\n  xhh-search like-comment <comment_id> [--link <link_id>] [--yes] [--json]  （不支持取消）\n  xhh-search upload <图片路径>... [--yes] [--json]\n  xhh-search limits [--json]\n  xhh-search post --title 标题 --text 正文 [--topic ID]... [--img 本地图]... [--link-tag 27] [--yes] [--json]\n  xhh-search check\n  xhh-search --selftest\n";
 
 pub const LOGIN_USAGE: &str = "登录与凭据命令:\n  xhh-search login qr [--timeout <秒>] [--json]              扫码登录（终端二维码 + 链接）\n  xhh-search login send <手机号> [--json]                     发送短信验证码\n  xhh-search login verify <手机号> <验证码> [--json]          短信验证码登录\n  xhh-search login sms [--json]                               交互式短信登录（隐藏输入验证码）\n  xhh-search login 2fa <验证码> [--json]                      两步验证（need_google_check 后继续）\n  xhh-search login token [--json]                             用本机 Chrome/Edge 补风控 cookie x_xhh_tokenid\n  xhh-search login status [--json]                            查看当前登录状态\n  xhh-search login import-cookie [--stdin] [cookie串] [--json] 导入 cookie 字符串\n  xhh-search logout [--all] [--json]                          清除本机登录 cookie（默认保留风控 token，--all 全清）\n";
 
@@ -339,6 +341,40 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
             }
             if paths.is_empty() { return Err(err("upload 至少需要 1 张图片路径")); }
             Ok(Command::Upload { paths, yes, json })
+        }
+        "limits" => {
+            let mut json = false;
+            for a in &args[1..] {
+                if a == "--json" { json = true; }
+                else { return Err(err(&format!("未知参数 {}", a))); }
+            }
+            Ok(Command::Limits { json })
+        }
+        "post" => {
+            let mut title: Option<String> = None;
+            let mut text: Option<String> = None;
+            let mut topics: Vec<String> = Vec::new();
+            let mut imgs: Vec<std::path::PathBuf> = Vec::new();
+            let mut link_tag = "27".to_string();
+            let mut yes = false;
+            let mut json = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--title" => { i += 1; title = Some(args.get(i).ok_or_else(|| err("--title 缺少值"))?.clone()); }
+                    "--text" => { i += 1; text = Some(args.get(i).ok_or_else(|| err("--text 缺少值"))?.clone()); }
+                    "--topic" => { i += 1; topics.push(args.get(i).ok_or_else(|| err("--topic 缺少值"))?.clone()); }
+                    "--img" => { i += 1; imgs.push(std::path::PathBuf::from(args.get(i).ok_or_else(|| err("--img 缺少值"))?)); }
+                    "--link-tag" => { i += 1; link_tag = args.get(i).ok_or_else(|| err("--link-tag 缺少值"))?.clone(); }
+                    "--yes" => yes = true,
+                    "--json" => json = true,
+                    other => return Err(err(&format!("未知参数 {}", other))),
+                }
+                i += 1;
+            }
+            let title = title.ok_or_else(|| err("post 需要 --title"))?;
+            let text = text.ok_or_else(|| err("post 需要 --text"))?;
+            Ok(Command::Post { title, text, topics, imgs, link_tag, yes, json })
         }
         other => Err(err(&format!("未知命令 {}，运行 --help 查看用法", other))),
     }
