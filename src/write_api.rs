@@ -326,3 +326,35 @@ pub async fn get_post_limits(client: &Client) -> Result<serde_json::Value, Clien
 pub fn envelope_result_pub(env: serde_json::Value) -> Result<serde_json::Value, ClientError> {
     crate::client::envelope_result(env)
 }
+
+pub fn parse_opt_ids(raw: &str) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for seg in raw.split(',') {
+        let t = seg.trim();
+        if t.is_empty() { continue; }
+        parse_numeric_id(t, "opt_id")?;
+        if !out.iter().any(|x| x == t) { out.push(t.to_string()); }
+    }
+    if out.is_empty() { return Err("options 至少需要一个有效选项 ID".to_string()); }
+    Ok(out)
+}
+
+pub fn vote_form(link_id: &str, opt_ids: &[String]) -> Result<Vec<(String, String)>, String> {
+    parse_numeric_id(link_id, "link_id")?;
+    if opt_ids.is_empty() { return Err("options 不能为空".to_string()); }
+    for o in opt_ids { parse_numeric_id(o, "opt_id")?; }
+    Ok(vec![
+        ("link_id".to_string(), link_id.to_string()),
+        ("opt_ids".to_string(), opt_ids.join(",")),
+        ("target".to_string(), "auto".to_string()),
+    ])
+}
+
+pub fn coin_form(link_id: &str, award: bool) -> Result<Vec<(String, String)>, String> {
+    parse_numeric_id(link_id, "link_id")?;
+    Ok(vec![
+        ("link_id".to_string(), link_id.to_string()),
+        ("award_type".to_string(), if award { "1".into() } else { "0".into() }),
+        ("target".to_string(), "heybox_app".to_string()),
+    ])
+}

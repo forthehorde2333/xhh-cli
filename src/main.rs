@@ -429,6 +429,7 @@ fn main() -> ExitCode {
             Command::Upload { .. } => run_upload_cmd(&cmd).await,
             Command::Limits { json } => run_limits_cmd(json).await,
             Command::Post { .. } => run_post_cmd(&cmd).await,
+            Command::Vote { .. } | Command::Coin { .. } => run_vote_coin_cmd(&cmd).await,
             Command::Logout { all, json } => {
                 match auth::logout_local(&home_path(), all) {
                     Ok(()) => {
@@ -659,6 +660,41 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
             if json { println!("{}", serde_json::json!({"ok":true,"action":"post","link_id":lid,"result":res})); }
             else if !lid.is_empty() { println!("发布成功，帖子 ID: {}", lid); }
             else { println!("发布成功"); }
+            ExitCode::SUCCESS
+        }
+        Err(e) => client_err_exit(e, json),
+    }
+}
+
+async fn run_vote_coin_cmd(cmd: &Command) -> ExitCode {
+    use xiaoheihe_search::write_api as w;
+    let home = home_path();
+    let (action, link_id, form_res, yes, json) = match cmd {
+        Command::Vote { link_id, options, yes, json } => {
+            let form = w::parse_opt_ids(options).and_then(|ids| w::vote_form(link_id, &ids));
+            ("vote", link_id.clone(), form, *yes, *json)
+        }
+        Command::Coin { link_id, undo, yes, json } => {
+            ("coin", link_id.clone(), w::coin_form(link_id, !*undo), *yes, *json)
+        }
+        _ => return ExitCode::from(2),
+    };
+    let form = match form_res { Ok(f) => f, Err(e) => { eprintln!("{}", e); return ExitCode::from(2); } };
+    if !yes {
+        let preview: serde_json::Value = serde_json::Value::Object(form.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone()))).collect());
+        if json {
+            println!("{}", serde_json::json!({"action":action,"dry_run":true,"ok":true,"link_id":link_id,"preview":preview,"msg":format!("{} 预览：加 --yes 才会发送", action)}));
+        } else {
+            println!("[预览 dry_run: true] 动作 {}（加 --yes 才会真正执行）: {}", action, serde_json::to_string(&preview).unwrap_or_default());
+        }
+        return ExitCode::SUCCESS;
+    }
+    let (_, client) = match load_login_client(&home, json) { Ok(v) => v, Err(c) => return c };
+    let endpoint = if action == "vote" { "/bbs/app/link/vote" } else { "/bbs/app/profile/award/link" };
+    match client.post_form(endpoint, &[], &form).await {
+        Ok(res) => {
+            if json { println!("{}", serde_json::json!({"action":action,"dry_run":false,"ok":true,"link_id":link_id,"result":res,"msg":"成功"})); }
+            else { println!("{} 成功", action); }
             ExitCode::SUCCESS
         }
         Err(e) => client_err_exit(e, json),
