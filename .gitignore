@@ -1,2 +1,6 @@
 /target/
 *.pdb
+cookies.json
+.xhh-pending-login.json
+.superpowers/
+docs/superpowers/

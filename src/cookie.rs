@@ -1,0 +1,258 @@
+//! Cookie jar, credential persistence and secret redaction.
+
+use std::path::{Path, PathBuf};
+
+pub const LOGIN_COOKIE_NAMES: [&str; 9] = [
+    "heybox_id",
+    "user_heybox_id",
+    "pkey",
+    "user_pkey",
+    "nickname",
+    "user_nickname",
+    "level",
+    "avatar",
+    "user_avatar",
+];
+
+#[derive(Debug, Clone, Default)]
+pub struct CookieJar {
+    pub pairs: Vec<(String, String)>,
+}
+
+impl CookieJar {
+    pub fn parse(cookie_header: &str) -> Self {
+        let mut jar = Self::default();
+        for part in cookie_header.split(';') {
+            let p = part.trim();
+            if p.is_empty() {
+                continue;
+            }
+            let Some((name, value)) = p.split_once('=') else {
+                continue;
+            };
+            let name = name.trim();
+            let value = value.trim();
+            if name.is_empty() || value.is_empty() {
+                continue;
+            }
+            jar.set(name, value);
+        }
+        jar
+    }
+
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.pairs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+
+    pub fn set(&mut self, name: &str, value: &str) {
+        if value.is_empty() {
+            self.remove(name);
+            return;
+        }
+        if let Some(slot) = self.pairs.iter_mut().find(|(k, _)| k == name) {
+            slot.1 = value.to_string();
+        } else {
+            self.pairs.push((name.to_string(), value.to_string()));
+        }
+    }
+
+    pub fn remove(&mut self, name: &str) {
+        self.pairs.retain(|(k, _)| k != name);
+    }
+
+    pub fn to_header(&self) -> String {
+        self.pairs
+            .iter()
+            .map(|(k, v)| format!("{}={}", k, v))
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    pub fn has_user_pkey(&self) -> bool {
+        self.get("user_pkey").map(|v| !v.is_empty()).unwrap_or(false)
+    }
+
+    pub fn absorb_set_cookie(&mut self, header_value: &str) {
+        let first = match header_value.split_once(';') {
+            Some((first, _)) => first,
+            None => header_value,
+        };
+        let Some((name, value)) = first.split_once('=') else {
+            return;
+        };
+        let name = name.trim();
+        let value = value.trim();
+        if name.is_empty() {
+            return;
+        }
+        if value.is_empty() || self.wants_delete(header_value) {
+            self.remove(name);
+        } else {
+            self.set(name, value);
+        }
+    }
+
+    fn wants_delete(&self, full: &str) -> bool {
+        for attr in full.split(';').skip(1) {
+            let a = attr.trim();
+            if let Some((k, v)) = a.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("max-age") {
+                    if let Ok(n) = v.trim().parse::<i64>() {
+                        if n <= 0 {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    pub fn merge_from(&mut self, other: &CookieJar) {
+        for (k, v) in &other.pairs {
+            if !v.is_empty() {
+                self.set(k, v);
+            }
+        }
+    }
+}
+
+pub fn cookie_store_path(home: &Path) -> PathBuf {
+    home.join("bin").join("cookies.json")
+}
+
+pub fn load_store(home: &Path) -> CookieJar {
+    let path = cookie_store_path(home);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return CookieJar::default();
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return CookieJar::default();
+    };
+    let cookie_str = val.get("cookie").and_then(|v| v.as_str()).unwrap_or("");
+    let mut jar = CookieJar::parse(cookie_str);
+    let json_pkey = val.get("pkey").and_then(|v| v.as_str()).unwrap_or("");
+    if jar.get("user_pkey").map(|s| s.is_empty()).unwrap_or(true) && !json_pkey.is_empty() {
+        jar.set("user_pkey", json_pkey);
+    }
+    jar
+}
+
+pub fn save_store(home: &Path, jar: &CookieJar, meta: Option<&serde_json::Value>) -> Result<(), String> {
+    let dir = home.join("bin");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建凭据目录失败: {}", e))?;
+    let pkey = jar.get("pkey").unwrap_or_else(|| jar.get("user_pkey").unwrap_or(""));
+    let heybox_id = jar.get("heybox_id").unwrap_or("");
+    let ua = meta
+        .and_then(|m| m.get("ua"))
+        .and_then(|v| v.as_str())
+        .unwrap_or(crate::client::USER_AGENT);
+    let saved_at = chrono::Utc::now().timestamp();
+    let out = serde_json::json!({
+        "cookie": jar.to_header(),
+        "pkey": pkey,
+        "heybox_id": heybox_id,
+        "ua": ua,
+        "saved_at": saved_at,
+    });
+    let path = cookie_store_path(home);
+    let tmp = path.with_extension("json.tmp");
+    let text = serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, text).map_err(|e| format!("写入凭据临时文件失败: {}", e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| format!("替换凭据文件失败: {}", e))?;
+    Ok(())
+}
+
+pub fn clear_login(jar: &mut CookieJar, all: bool) {
+    if all {
+        jar.pairs.clear();
+    } else {
+        for name in LOGIN_COOKIE_NAMES {
+            jar.remove(name);
+        }
+    }
+}
+
+/// Redact sensitive key/value pairs, JSON string values and mainland mobile numbers.
+pub fn redact_secrets(text: &str) -> String {
+    const KEYS: [&str; 6] = ["user_pkey", "x_xhh_tokenid", "phone_num", "pkey", "phone", "code"];
+    let b = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < b.len() {
+        let mut matched = false;
+        if i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_') {
+            for key in KEYS {
+                let kb = key.as_bytes();
+                if i + kb.len() <= b.len() && text.as_bytes()[i..i + kb.len()].eq_ignore_ascii_case(kb) {
+                    let mut j = i + kb.len();
+                    // skip optional closing quote and whitespace before ':' or '='
+                    while j < b.len() && (b[j] == b'"' || b[j] == b'\'' || b[j].is_ascii_whitespace()) {
+                        j += 1;
+                    }
+                    if j < b.len() && (b[j] == b'=' || b[j] == b':') {
+                        j += 1;
+                        while j < b.len() && (b[j] == b'"' || b[j] == b'\'' || b[j].is_ascii_whitespace()) {
+                            j += 1;
+                        }
+                        let vstart = j;
+                        while j < b.len() {
+                            let c = b[j];
+                            if c == b';' || c == b'&' || c.is_ascii_whitespace() || c == b'"' || c == b'\'' || c == b',' || c == b'}' || c == b']' {
+                                break;
+                            }
+                            j += 1;
+                        }
+                        if j > vstart {
+                            out.push_str(&text[i..vstart]);
+                            out.push_str("<redacted>");
+                            i = j;
+                            matched = true;
+                        }
+                    }
+                }
+                if matched {
+                    break;
+                }
+            }
+        }
+        if !matched {
+            let ch = text[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    mask_phone_numbers(&out)
+}
+
+fn mask_phone_numbers(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < n {
+        if chars[i].is_ascii_digit() && (i == 0 || !chars[i - 1].is_ascii_digit()) {
+            let mut j = i;
+            while j < n && chars[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j - i == 11 && chars[i] == '1' && chars[i + 1] >= '3' && chars[i + 1] <= '9' {
+                out.extend(&chars[i..i + 3]);
+                out.push_str("****");
+                out.extend(&chars[i + 7..j]);
+            } else {
+                out.extend(&chars[i..j]);
+            }
+            i = j;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}

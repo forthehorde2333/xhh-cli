@@ -17,3 +17,10 @@ md-5 = "0.11"
 rand = "0.10"
 chrono = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
+hmac = "0.13"
+sha1 = "0.11"
+rsa = { version = "0.9", features = ["pem"] }
+base64 = "0.22"
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+rpassword = "7"
