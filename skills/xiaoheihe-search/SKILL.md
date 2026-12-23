@@ -6,11 +6,11 @@ whenToUse: 用户问游戏口碑/值不值得买/好玩吗/攻略/Boss 打法/�
 
 # 小黑盒搜索（xiaoheihe-search）
 
-小黑盒是游戏社区。查「玩家的真实评价、攻略、价格、社区讨论」时，它常比通用搜索更有料。
+小黑盒是游戏社区。查「玩家的真实评价、攻略、价格、社区讨论」时，它常比通用搜索更有料。写评论/点赞/收藏需先登录，且默认先预览。
 
 ## 当前链路
 
-单文件 exe：`xhh-search.exe`（在 PATH 里）。匿名可用，不需要登录。
+单文件 exe：`xhh-search.exe`（在 PATH 里）。匿名搜索与读评论不需要登录；互动写操作需先 `login` 再执行。
 
 ```bash
 # 搜帖子（默认 type=link）
@@ -31,6 +31,24 @@ xhh-search check
 ```
 
 输出：每次调用在 `$XHH_HOME`（默认 `~/.xiaoheihe-search`）下新建目录，写 `results.json` + `list.md`（评论写 `comments.json`）。终端会打印 `[dir] <路径>` 与清单；终端最多显示前 20 条，其余提示见 `results.json` / `comments.json`（完整内容始终落盘）。
+
+## 互动写操作（只有用户明确要求时才用）
+
+发评论、点赞、收藏属于用户账号的公开动作。**未经用户明确要求，绝不执行任何写命令。**
+
+1. **先 dry-run 预览（第一次绝不加 `--yes`）**：不带 `--yes` 运行写命令，工具只输出预览，退出码 0，不发网络请求。
+2. **把预览给用户确认**：确认帖子 ID、正文、回复对象无误，且用户同意实发后，才加 `--yes` 执行。
+3. **绝不自动重试写请求**：写命令失败（包括超时）也不要自动重跑，先把报错给用户看。
+4. **看退出码处理**：
+   - `2`：参数写错（比如空评论、ID 非数字），修正参数。
+   - `1` 且提示「未登录」：请用户自己运行 `xhh-search login qr` 或 `login sms` 登录。
+   - `5`：触发验证码风控（缺 `x_xhh_tokenid`）。可运行 `xhh-search login token`（调用本机浏览器补风控 cookie），仍失败再请用户手动导入 cookie 或重新登录。
+5. **命令速查**（均需 `--yes` 才实发）：
+   - `comment <link_id> --text "内容"`：发顶层评论；楼中楼回复加 `--reply <评论ID> --root <根评论ID>`；带图加 `--img <URL>`。
+   - `like <link_id>` / `like <link_id> --undo`：点赞 / 取消点赞。
+   - `fav <link_id>` / `fav <link_id> --undo`：收藏 / 取消收藏。
+   - `like-comment <comment_id>`：给评论点赞（不支持取消）。
+   - 查状态用 `login status`；**绝不读取或打印 `$XHH_HOME/bin/cookies.json` 的内容到对话里**。
 
 ## 判据：什么时候查小黑盒
 
@@ -57,7 +75,7 @@ xhh-search check
 - 匿名可用；帖子完整正文接口需要 `x_xhh_tokenid`（登录态），本工具不覆盖。
 - `/bbs/web/link/detail` 返回「请使用 APP 查看」，只能取搜索结果里的标题/摘要/作者/图片。
 - 视频帖不解析视频内容。
-- 搜索无结果时退出码 4；参数错误退出码 2；网络/接口错误退出码 1。
+- 搜索无结果或扫码超时/取消时退出码 4；参数错误退出码 2；网络/接口/未登录错误退出码 1；触发风控 `show_captcha` 退出码 5。
 - `--type user` 返回用户列表（`users[]`：userid / username / avatar / follower_count）。
 - `search` 的 `--sort-filter` / `--time-range` 默认空串（接口默认排序/不限时间）；`comments` 的 `--sort` 为 `hot|new`。
 
