@@ -1,11 +1,18 @@
 //! HTTP client + public params + hkey signing for xiaoheihe.
 
+use std::path::{Path, PathBuf};
+
+use crate::cookie::{load_store, redact_secrets, save_store, CookieJar};
 use crate::sign::generate_code;
 use md5::{Digest, Md5};
 
 pub const BASE_URL: &str = "https://api.xiaoheihe.cn";
 pub const REFERER: &str = "https://www.xiaoheihe.cn/";
 pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+pub fn base_url_from_env() -> String {
+    std::env::var("XHH_API_BASE_URL").ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| BASE_URL.to_string())
+}
 
 /// Percent-encode a query value (application/x-www-form-urlencoded style, space -> %20).
 pub fn urlencode(s: &str) -> String {
@@ -20,13 +27,27 @@ pub fn urlencode(s: &str) -> String {
     out
 }
 
-/// Build the query string for a GET request.
-///
-/// `ts` is the request's `_time`; the hkey is computed with `ts + 1` per the
-/// public reference (`generate_hkey` -> `generate_code(endpoint, timestamp + 1, nonce)`).
-pub fn build_query(endpoint: &str, params: &[(&str, String)], ts: u64, nonce: &str) -> String {
+/// Encode a POST form body strictly matching Python urllib.parse.urlencode:
+/// space -> '+', safe set 'A-Za-z0-9-_.~', everything else uppercase %XX.
+pub fn form_encode(pairs: &[(String, String)]) -> String {
+    fn enc(s: &str) -> String {
+        let mut out = String::new();
+        for b in s.as_bytes() {
+            match *b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
+                b' ' => out.push('+'),
+                _ => out.push_str(&format!("%{:02X}", b)),
+            }
+        }
+        out
+    }
+    pairs.iter().map(|(k, v)| format!("{}={}", enc(k), enc(v))).collect::<Vec<_>>().join("&")
+}
+
+fn build_query_with_heybox(endpoint: &str, params: &[(&str, String)], ts: u64, nonce: &str, heybox_id: Option<&str>) -> String {
     let hkey = generate_code(endpoint, ts + 1, nonce);
     let mut pairs: Vec<(String, String)> = params.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+    let hbid = heybox_id.filter(|s| !s.is_empty()).unwrap_or("36331242");
     for (k, v) in [
         ("client_type", "heybox_chat"),
         ("x_client_type", "web"),
@@ -39,7 +60,7 @@ pub fn build_query(endpoint: &str, params: &[(&str, String)], ts: u64, nonce: &s
         ("chat_os_type", "web"),
         ("chat_version", "1.24.4"),
         ("chat_exe_version", ""),
-        ("heybox_id", "36331242"),
+        ("heybox_id", hbid),
     ] {
         pairs.push((k.to_string(), v.to_string()));
     }
@@ -49,6 +70,14 @@ pub fn build_query(endpoint: &str, params: &[(&str, String)], ts: u64, nonce: &s
     pairs.push(("imei".to_string(), "58dcf9f48bba35a0".to_string()));
     pairs.push(("build".to_string(), "783".to_string()));
     pairs.iter().map(|(k, v)| format!("{}={}", urlencode(k), urlencode(v))).collect::<Vec<_>>().join("&")
+}
+
+/// Build the query string for a GET request.
+///
+/// `ts` is the request's `_time`; the hkey is computed with `ts + 1` per the
+/// public reference (`generate_hkey` -> `generate_code(endpoint, timestamp + 1, nonce)`).
+pub fn build_query(endpoint: &str, params: &[(&str, String)], ts: u64, nonce: &str) -> String {
+    build_query_with_heybox(endpoint, params, ts, nonce, None)
 }
 
 pub fn make_nonce(ts: u64) -> String {
@@ -69,38 +98,215 @@ pub fn format_network_error(is_timeout: bool, detail: &str) -> String {
     }
 }
 
+#[derive(Debug)]
+pub enum ClientError {
+    CaptchaRequired(String),
+    NotLoggedIn(String),
+    Business(String),
+    Network(String),
+}
+
+impl ClientError {
+    pub fn exit_code(&self) -> u32 {
+        match self {
+            ClientError::CaptchaRequired(_) => 5,
+            _ => 1,
+        }
+    }
+}
+
+impl std::fmt::Display for ClientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let msg = match self {
+            ClientError::CaptchaRequired(m) | ClientError::NotLoggedIn(m) | ClientError::Business(m) | ClientError::Network(m) => m,
+        };
+        write!(f, "{}", redact_secrets(msg))
+    }
+}
+
+impl std::error::Error for ClientError {}
+
+pub fn clip_chars(s: &str, max_chars: usize) -> String {
+    s.chars().take(max_chars).collect()
+}
+
+/// Unwrap a xiaoheihe response envelope into `result` (or the envelope itself if no `result` field).
+pub fn envelope_result(envelope: serde_json::Value) -> Result<serde_json::Value, ClientError> {
+    if let Some(obj) = envelope.as_object() {
+        let status = obj.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        if status == "show_captcha" {
+            return Err(ClientError::CaptchaRequired(
+                "触发验证码风控（x_xhh_tokenid 缺失或失效），请运行 xhh-search login token 或重新登录".to_string(),
+            ));
+        }
+        if obj.contains_key("status") && status != "ok" {
+            let msg = obj.get("msg").or_else(|| obj.get("message")).and_then(|v| v.as_str()).unwrap_or("");
+            let text = if msg.is_empty() { format!("业务失败（status={}）", status) } else { format!("{}（status={}）", msg, status) };
+            return Err(ClientError::Business(text));
+        }
+        if let Some(res) = obj.get("result") {
+            return Ok(res.clone());
+        }
+    }
+    Ok(envelope)
+}
+
 pub struct Client {
     http: reqwest::Client,
+    pub base_url: String,
+    pub cookie_header: Option<String>,
+    persist_home: Option<PathBuf>,
 }
 
 impl Client {
     pub fn new() -> Self {
+        Self::with_cookie_and_base_url(None, &base_url_from_env())
+    }
+
+    pub fn with_cookie_header(cookie_header: Option<String>) -> Self {
+        Self::with_cookie_and_base_url(cookie_header, &base_url_from_env())
+    }
+
+    pub fn with_cookie_and_base_url(cookie_header: Option<String>, base_url: &str) -> Self {
+        Self::with_cookie_and_base_url_from(cookie_header, base_url, None)
+    }
+
+    fn with_cookie_and_base_url_from(cookie_header: Option<String>, base_url: &str, persist_home: Option<PathBuf>) -> Self {
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .expect("build reqwest client");
-        Self { http }
+        Self {
+            http,
+            base_url: base_url.trim_end_matches('/').to_string(),
+            cookie_header: cookie_header.filter(|s| !s.trim().is_empty()),
+            persist_home,
+        }
+    }
+
+    pub fn with_persist(mut self, home: &Path) -> Self {
+        self.persist_home = Some(home.to_path_buf());
+        self
+    }
+
+    pub fn cookie_header(&self) -> Option<&str> {
+        self.cookie_header.as_deref()
+    }
+
+    pub async fn request_raw(
+        &self,
+        method: &str,
+        endpoint: &str,
+        params: &[(String, String)],
+        form: Option<&[(String, String)]>,
+    ) -> Result<(serde_json::Value, Vec<String>), ClientError> {
+        let ts = chrono::Utc::now().timestamp() as u64;
+        let nonce = make_nonce(ts);
+        let query = if let Some(ref cookie) = self.cookie_header {
+            let jar = CookieJar::parse(cookie);
+            let hbid = jar.get("heybox_id");
+            let refs: Vec<(&str, String)> = params.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            build_query_with_heybox(endpoint, &refs, ts, &nonce, hbid)
+        } else {
+            let refs: Vec<(&str, String)> = params.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            build_query(endpoint, &refs, ts, &nonce)
+        };
+        let url = format!("{}{}?{}", self.base_url, endpoint, query);
+
+        let max_attempts = if method.eq_ignore_ascii_case("GET") { 2 } else { 1 };
+        let mut last_err: Option<ClientError> = None;
+
+        for attempt in 0..max_attempts {
+            if attempt > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+            }
+            let mut req = if method.eq_ignore_ascii_case("POST") {
+                self.http.post(&url).header("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8").body(form.map(form_encode).unwrap_or_default())
+            } else {
+                self.http.get(&url)
+            };
+            req = req
+                .header("User-Agent", USER_AGENT)
+                .header("Referer", REFERER)
+                .header("Origin", "https://www.xiaoheihe.cn")
+                .header("Accept", "application/json, text/plain, */*");
+            if let Some(ref ck) = self.cookie_header {
+                req = req.header("Cookie", ck);
+            }
+
+            let resp = match req.send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = Some(ClientError::Network(format_network_error(e.is_timeout(), &redact_secrets(&e.to_string()))));
+                    continue;
+                }
+            };
+
+            let status = resp.status();
+            let set_cookies: Vec<String> = resp.headers().get_all("set-cookie").iter().filter_map(|v| v.to_str().ok()).map(|s| s.to_string()).collect();
+            self.persist_cookies(&set_cookies);
+
+            let text = match resp.text().await {
+                Ok(t) => t,
+                Err(e) => {
+                    last_err = Some(ClientError::Network(format!("读取响应失败: {}", redact_secrets(&e.to_string()))));
+                    continue;
+                }
+            };
+
+            let parsed: serde_json::Value = match serde_json::from_str(&text) {
+                Ok(v) => v,
+                Err(e) => {
+                    last_err = Some(ClientError::Network(format!(
+                        "响应不是合法 JSON (HTTP {}): {} ({})",
+                        status.as_u16(),
+                        e,
+                        clip_chars(&redact_secrets(&text), 120)
+                    )));
+                    continue;
+                }
+            };
+
+            if !status.is_success() {
+                if let Ok(v) = envelope_result(parsed.clone()) {
+                    return Ok((parsed, set_cookies));
+                }
+                let msg = parsed.get("msg").or_else(|| parsed.get("message")).and_then(|m| m.as_str()).unwrap_or("");
+                let detail = if msg.is_empty() { format!("HTTP {}", status.as_u16()) } else { format!("HTTP {}: {}", status.as_u16(), msg) };
+                return Err(ClientError::Network(redact_secrets(&detail)));
+            }
+            return Ok((parsed, set_cookies));
+        }
+
+        Err(last_err.unwrap_or_else(|| ClientError::Network("未知网络错误".to_string())))
+    }
+
+    fn persist_cookies(&self, set_cookies: &[String]) {
+        let Some(ref home) = self.persist_home else { return };
+        if set_cookies.is_empty() { return; }
+        let mut jar = load_store(home);
+        for sc in set_cookies {
+            jar.absorb_set_cookie(sc);
+        }
+        let _ = save_store(home, &jar, None);
+    }
+
+    pub async fn post_form(
+        &self,
+        endpoint: &str,
+        params: &[(String, String)],
+        form: &[(String, String)],
+    ) -> Result<serde_json::Value, ClientError> {
+        let (env, _) = self.request_raw("POST", endpoint, params, Some(form)).await?;
+        envelope_result(env)
     }
 
     pub async fn get_json(&self, endpoint: &str, params: &[(&str, String)]) -> Result<serde_json::Value, String> {
-        let ts = chrono::Utc::now().timestamp() as u64;
-        let nonce = make_nonce(ts);
-        let qs = build_query(endpoint, params, ts, &nonce);
-        let url = format!("{}{}?{}", BASE_URL, endpoint, qs);
-        let resp = self
-            .http
-            .get(&url)
-            .header("User-Agent", USER_AGENT)
-            .header("Referer", REFERER)
-            .send()
-            .await
-            .map_err(|e| format_network_error(e.is_timeout(), &e.to_string()))?;
-        let status = resp.status();
-        let text = resp.text().await.map_err(|e| format!("读取响应失败: {}", e))?;
-        if !status.is_success() {
-            return Err(format!("HTTP {}", status));
+        let owned: Vec<(String, String)> = params.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+        match self.request_raw("GET", endpoint, &owned, None).await {
+            Ok((v, _)) => Ok(v),
+            Err(ClientError::CaptchaRequired(m)) | Err(ClientError::NotLoggedIn(m)) | Err(ClientError::Business(m)) | Err(ClientError::Network(m)) => Err(m),
         }
-        serde_json::from_str(&text).map_err(|e| format!("响应不是合法 JSON: {} (head: {})", e, &text.chars().take(120).collect::<String>()))
     }
 }
 
