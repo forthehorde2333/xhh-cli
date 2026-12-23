@@ -32,7 +32,7 @@ fn i1_upload_business_error_with_word_fengkong_returns_1_not_5() {
     });
     let home = make_home_with_cookie("i1up");
     let png = write_test_png(&home);
-    let bin = env!("CARGO_BIN_EXE_xhh-search");
+    let bin = env!("CARGO_BIN_EXE_xhh-cli");
     let out = std::process::Command::new(bin)
         .env("XHH_HOME", &home).env("XHH_API_BASE_URL", &srv.base_url).env("XHH_COS_BASE_URL_OVERRIDE", &srv.base_url)
         .arg("upload").arg(&png).arg("--yes").arg("--json").output().unwrap();
@@ -56,7 +56,7 @@ fn i1_upload_business_error_with_word_fengkong_returns_1_not_5() {
 
 #[test]
 fn i1_i6_upload_captcha_and_vote_coin_captcha_exit_5() {
-    let bin = env!("CARGO_BIN_EXE_xhh-search");
+    let bin = env!("CARGO_BIN_EXE_xhh-cli");
     // upload 遇 show_captcha 退出 5
     let srv = spawn_mock(|_, _| (200, vec![], r#"{"status":"show_captcha","msg":"captcha"}"#.to_string()));
     let home = make_home_with_cookie("capup");
@@ -90,7 +90,7 @@ fn i1_i6_upload_captcha_and_vote_coin_captcha_exit_5() {
 fn i2_limits_http403_show_captcha_exits_5() {
     let srv = spawn_mock(|_, _| (403, vec![], r#"{"status":"show_captcha","msg":"verify"}"#.to_string()));
     let home = make_home_with_cookie("lim403");
-    let bin = env!("CARGO_BIN_EXE_xhh-search");
+    let bin = env!("CARGO_BIN_EXE_xhh-cli");
     let out = std::process::Command::new(bin)
         .env("XHH_HOME", &home).env("XHH_API_BASE_URL", &srv.base_url)
         .args(["limits", "--json"]).output().unwrap();
@@ -102,7 +102,7 @@ fn i2_limits_http403_show_captcha_exits_5() {
 fn i2_client_get_json_preserves_client_error_variant() {
     // 走 get_json_typed 验证类型保留（新接口）
     let srv = spawn_mock(|_, _| (200, vec![], r#"{"status":"show_captcha","msg":"c"}"#.to_string()));
-    let client = xiaoheihe_search::client::Client::with_cookie_and_base_url(None, &srv.base_url);
+    let client = xhh_cli::client::Client::with_cookie_and_base_url(None, &srv.base_url);
     let rt = tokio::runtime::Runtime::new().unwrap();
     let err = rt.block_on(client.get_json_typed("/test", &[])).unwrap_err();
     assert_eq!(err.exit_code(), 5);
@@ -111,23 +111,23 @@ fn i2_client_get_json_preserves_client_error_variant() {
 #[test]
 fn i4_qr_poll_show_captcha_is_err_not_cancelled() {
     let srv = spawn_mock(|_, _| (200, vec![], r#"{"status":"show_captcha","msg":"verify"}"#.to_string()));
-    let client = xiaoheihe_search::client::Client::with_cookie_and_base_url(None, &srv.base_url);
+    let client = xhh_cli::client::Client::with_cookie_and_base_url(None, &srv.base_url);
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let err = rt.block_on(xiaoheihe_search::auth::qr_poll_once(&client, "qid", "web")).unwrap_err();
+    let err = rt.block_on(xhh_cli::auth::qr_poll_once(&client, "qid", "web")).unwrap_err();
     assert_eq!(err.exit_code(), 5);
 }
 
 #[test]
 fn i5_client_keeps_server_accepted_version_999_0_3_and_chrome_141_ua() {
-    assert_eq!(xiaoheihe_search::client::UA_VERSION_CHECK.len() > 0, true);
-    assert!(xiaoheihe_search::client::USER_AGENT.contains("Chrome/141"), "{}", xiaoheihe_search::client::USER_AGENT);
-    let q = xiaoheihe_search::client::build_query("/a", &[], 1700000000, "NONCE");
+    assert_eq!(xhh_cli::client::UA_VERSION_CHECK.len() > 0, true);
+    assert!(xhh_cli::client::USER_AGENT.contains("Chrome/141"), "{}", xhh_cli::client::USER_AGENT);
+    let q = xhh_cli::client::build_query("/a", &[], 1700000000, "NONCE");
     assert!(q.contains("version=999.0.3"), "{}", q);
 }
 
 #[test]
 fn m3_redact_covers_cos_tokens_and_xml_tags() {
-    let s = xiaoheihe_search::cookie::redact_secrets(r#"{"tmpSecretKey":"SK-SECRET","sessionToken":"TOK-SECRET","Authorization":"AUTH-SECRET"} <Error><Signature>SIG-SECRET</Signature><SecurityToken>SEC-TOK</SecurityToken></Error>"#);
+    let s = xhh_cli::cookie::redact_secrets(r#"{"tmpSecretKey":"SK-SECRET","sessionToken":"TOK-SECRET","Authorization":"AUTH-SECRET"} <Error><Signature>SIG-SECRET</Signature><SecurityToken>SEC-TOK</SecurityToken></Error>"#);
     for secret in ["SK-SECRET", "TOK-SECRET", "AUTH-SECRET", "SIG-SECRET", "SEC-TOK"] {
         assert!(!s.contains(secret), "secret {} leaked in: {}", secret, s);
     }

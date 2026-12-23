@@ -4,16 +4,26 @@ use std::path::{Path, PathBuf};
 
 use crate::output::{CommentsResult, SearchResult};
 
-pub fn xhh_home() -> PathBuf {
-    if let Ok(h) = std::env::var("XHH_HOME") {
+pub fn resolve_home(env_home: Option<String>, user_home: &Path) -> PathBuf {
+    if let Some(h) = env_home {
         if !h.trim().is_empty() {
-            return PathBuf::from(h);
+            return PathBuf::from(h.trim());
         }
     }
-    let home = std::env::var("HOME")
+    let new_dir = user_home.join(".xhh-cli");
+    let legacy_dir = user_home.join(".xiaoheihe-search");
+    if !new_dir.exists() && legacy_dir.join("bin/cookies.json").is_file() {
+        return legacy_dir;
+    }
+    new_dir
+}
+
+pub fn xhh_home() -> PathBuf {
+    let user_home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
-        .unwrap_or_else(|_| ".".to_string());
-    Path::new(&home).join(".xiaoheihe-search")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."));
+    resolve_home(std::env::var("XHH_HOME").ok(), &user_home)
 }
 
 fn safe_name(s: &str) -> String {

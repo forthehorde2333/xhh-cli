@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
-use xiaoheihe_search::cli::search_exit_code;
-use xiaoheihe_search::output::{parse_comments_response, parse_search_response, CommentsResult, SearchResult};
-use xiaoheihe_search::store::{save_comments_in, save_search_in};
+use xhh_cli::cli::search_exit_code;
+use xhh_cli::output::{parse_comments_response, parse_search_response, CommentsResult, SearchResult};
+use xhh_cli::store::{save_comments_in, save_search_in};
 
 fn fixture(name: &str) -> String {
     std::fs::read_to_string(format!("{}/tests/fixtures/{}", env!("CARGO_MANIFEST_DIR"), name)).unwrap()
@@ -78,4 +78,49 @@ fn search_result_serializes_users_and_comments_errors() {
     let cs = serde_json::to_string(&c).unwrap();
     assert!(cs.contains("\"errors\""));
     let _: SearchResult = r;
+}
+
+#[test]
+fn resolve_home_explicit_env_wins() {
+    use std::path::Path;
+    let dir = tmp_home("env");
+    let user_home = dir.join("user");
+    std::fs::create_dir_all(user_home.join(".xiaoheihe-search/bin")).unwrap();
+    std::fs::write(user_home.join(".xiaoheihe-search/bin/cookies.json"), "{}").unwrap();
+    let got = xhh_cli::store::resolve_home(Some("  C:\\custom_xhh  ".to_string()), &user_home);
+    assert_eq!(got, Path::new("C:\\custom_xhh"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resolve_home_uses_new_default_when_no_legacy_cookie() {
+    let dir = tmp_home("newonly");
+    let user_home = dir.join("user");
+    std::fs::create_dir_all(&user_home).unwrap();
+    let got = xhh_cli::store::resolve_home(None, &user_home);
+    assert_eq!(got, user_home.join(".xhh-cli"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resolve_home_falls_back_to_legacy_cookie_dir() {
+    let dir = tmp_home("legacy");
+    let user_home = dir.join("user");
+    std::fs::create_dir_all(user_home.join(".xiaoheihe-search/bin")).unwrap();
+    std::fs::write(user_home.join(".xiaoheihe-search/bin/cookies.json"), "{}").unwrap();
+    let got = xhh_cli::store::resolve_home(None, &user_home);
+    assert_eq!(got, user_home.join(".xiaoheihe-search"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resolve_home_prefers_existing_new_dir_over_legacy_cookie() {
+    let dir = tmp_home("both");
+    let user_home = dir.join("user");
+    std::fs::create_dir_all(user_home.join(".xiaoheihe-search/bin")).unwrap();
+    std::fs::write(user_home.join(".xiaoheihe-search/bin/cookies.json"), "{}").unwrap();
+    std::fs::create_dir_all(user_home.join(".xhh-cli")).unwrap();
+    let got = xhh_cli::store::resolve_home(Some("".to_string()), &user_home);
+    assert_eq!(got, user_home.join(".xhh-cli"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

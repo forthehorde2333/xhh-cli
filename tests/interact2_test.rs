@@ -1,6 +1,6 @@
 mod common;
 use common::spawn_mock;
-use xiaoheihe_search::write_api::{coin_form, vote_form, parse_opt_ids};
+use xhh_cli::write_api::{coin_form, vote_form, parse_opt_ids};
 
 #[test]
 fn vote_and_coin_forms_match_upstream_contract() {
@@ -30,7 +30,7 @@ fn vote_and_coin_cli_dry_run_and_real_form() {
     let home = std::env::temp_dir().join(format!("xhh-interact2-{}", std::process::id()));
     std::fs::create_dir_all(home.join("bin")).unwrap();
     std::fs::write(home.join("bin").join("cookies.json"), r#"{"cookie":"user_pkey=test-pkey; x_xhh_tokenid=tok","pkey":"test-pkey","heybox_id":"123"}"#).unwrap();
-    let bin = env!("CARGO_BIN_EXE_xhh-search");
+    let bin = env!("CARGO_BIN_EXE_xhh-cli");
 
     // 参数错误：--options 含非数字
     let o_bad = std::process::Command::new(bin).env("XHH_HOME", &home)

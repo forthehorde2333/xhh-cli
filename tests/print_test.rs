@@ -1,4 +1,4 @@
-use xiaoheihe_search::output::{human_limit, truncate_note, HUMAN_PRINT_LIMIT};
+use xhh_cli::output::{human_limit, truncate_note, HUMAN_PRINT_LIMIT};
 
 #[test]
 fn human_limit_caps_at_default() {

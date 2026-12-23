@@ -1,4 +1,4 @@
-//! Response parsing and output helpers for xhh-search.
+//! Response parsing and output helpers for xhh-cli.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

@@ -1,7 +1,7 @@
 mod common;
 use common::spawn_mock;
-use xiaoheihe_search::client::{envelope_result, form_encode, Client, ClientError};
-use xiaoheihe_search::cookie::load_store;
+use xhh_cli::client::{envelope_result, form_encode, Client, ClientError};
+use xhh_cli::cookie::load_store;
 
 #[test]
 fn form_encode_matches_python_urlencode() {
@@ -95,7 +95,7 @@ async fn persist_absorbs_set_cookies_even_on_error_responses() {
         ], r#"{"status":"show_captcha"}"#.to_string())
     });
     let home2 = home.clone();
-    xiaoheihe_search::cookie::save_store(&home, &xiaoheihe_search::cookie::CookieJar::parse("user_pkey=PK_SEED; a=1"), None).unwrap();
+    xhh_cli::cookie::save_store(&home, &xhh_cli::cookie::CookieJar::parse("user_pkey=PK_SEED; a=1"), None).unwrap();
     let client = Client::with_cookie_and_base_url(Some("user_pkey=PK_SEED; a=1".into()), &srv.base_url).with_persist(&home2);
     let err = client.post_form("/bbs/app/comment/create", &[], &[]).await.unwrap_err();
     assert_eq!(err.exit_code(), 5);
@@ -108,8 +108,8 @@ async fn persist_absorbs_set_cookies_even_on_error_responses() {
 
 #[test]
 fn query_falls_back_to_user_heybox_id_from_cookie() {
-    let c = xiaoheihe_search::client::Client::with_cookie_header(Some("user_heybox_id=99988877; user_pkey=PK".to_string()));
-    let jar = xiaoheihe_search::cookie::CookieJar::parse(c.cookie_header().unwrap());
+    let c = xhh_cli::client::Client::with_cookie_header(Some("user_heybox_id=99988877; user_pkey=PK".to_string()));
+    let jar = xhh_cli::cookie::CookieJar::parse(c.cookie_header().unwrap());
     let hbid = jar.get("heybox_id").filter(|s| !s.is_empty()).or_else(|| jar.get("user_heybox_id"));
     assert_eq!(hbid, Some("99988877"));
 }

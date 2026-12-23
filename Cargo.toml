@@ -1,12 +1,12 @@
 [package]
-name = "xiaoheihe-search"
+name = "xhh-cli"
 version = "0.1.0"
 edition = "2021"
 description = "Anonymous xiaoheihe search CLI (posts/games/users/general + comments)"
 license = "MIT"
 
 [[bin]]
-name = "xhh-search"
+name = "xhh-cli"
 path = "src/main.rs"
 
 [dependencies]

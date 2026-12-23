@@ -1,4 +1,4 @@
-use xiaoheihe_search::cli::{parse_args, Command};
+use xhh_cli::cli::{parse_args, Command};
 
 fn args(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()

@@ -137,7 +137,7 @@ pub fn envelope_result(envelope: serde_json::Value) -> Result<serde_json::Value,
         let status = obj.get("status").and_then(|v| v.as_str()).unwrap_or("");
         if status == "show_captcha" {
             return Err(ClientError::CaptchaRequired(
-                "触发验证码风控（x_xhh_tokenid 缺失或失效），请运行 xhh-search login token 或重新登录".to_string(),
+                "触发验证码风控（x_xhh_tokenid 缺失或失效），请运行 xhh-cli login token 或重新登录".to_string(),
             ));
         }
         if obj.contains_key("status") && status != "ok" {

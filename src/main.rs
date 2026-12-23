@@ -1,11 +1,11 @@
 use std::process::ExitCode;
 
-use xiaoheihe_search::api;
-use xiaoheihe_search::auth;
-use xiaoheihe_search::cli::{parse_args, Command, USAGE};
-use xiaoheihe_search::client::Client;
-use xiaoheihe_search::output::{human_limit, truncate_note, CommentsResult, SearchResult};
-use xiaoheihe_search::store;
+use xhh_cli::api;
+use xhh_cli::auth;
+use xhh_cli::cli::{parse_args, Command, USAGE};
+use xhh_cli::client::Client;
+use xhh_cli::output::{human_limit, truncate_note, CommentsResult, SearchResult};
+use xhh_cli::store;
 
 fn print_usage() {
     println!("{}", USAGE);
@@ -84,13 +84,13 @@ fn print_status(s: &auth::LoginStatus, json: bool) {
         }
         println!("user_pkey: {} | x_xhh_tokenid: {}", s.has_user_pkey, s.has_x_xhh_tokenid);
         if !s.has_x_xhh_tokenid {
-            println!("提示：写操作还需风控 cookie x_xhh_tokenid，可运行 xhh-search login token 补齐");
+            println!("提示：写操作还需风控 cookie x_xhh_tokenid，可运行 xhh-cli login token 补齐");
         }
     }
 }
 
-async fn run_login_cmd(cmd: xiaoheihe_search::cli::LoginCommand) -> ExitCode {
-    use xiaoheihe_search::cli::LoginCommand;
+async fn run_login_cmd(cmd: xhh_cli::cli::LoginCommand) -> ExitCode {
+    use xhh_cli::cli::LoginCommand;
     let home = store::xhh_home();
     match cmd {
         LoginCommand::Status { json } => {
@@ -101,7 +101,7 @@ async fn run_login_cmd(cmd: xiaoheihe_search::cli::LoginCommand) -> ExitCode {
             let text = if stdin { auth::read_stdin_all() } else { cookie.unwrap_or_default() };
             match auth::import_cookie_string(&home, &text) {
                 Ok(()) => {
-                    if json { println!("{}", "{\"ok\":true,\"msg\":\"cookie 已导入\"}"); } else { println!("cookie 已导入并保存到 {}", xiaoheihe_search::cookie::cookie_store_path(&home).display().to_string()); }
+                    if json { println!("{}", "{\"ok\":true,\"msg\":\"cookie 已导入\"}"); } else { println!("cookie 已导入并保存到 {}", xhh_cli::cookie::cookie_store_path(&home).display().to_string()); }
                     ExitCode::SUCCESS
                 }
                 Err(e) => { eprintln!("{}", e); ExitCode::from(1) }
@@ -246,7 +246,7 @@ async fn run_login_qr(home: &std::path::Path, timeout_override: u64, json: bool)
             }
             Ok(auth::QrPoll::Ok { pkey, profile }) => {
                 let hb_init = profile.get("heybox_id").map(|v| match v { serde_json::Value::String(s) => s.clone(), o => o.to_string() }).unwrap_or_default();
-                let base = auth::build_login_cookie_base(&xiaoheihe_search::cookie::CookieJar::default(), &pkey, &hb_init);
+                let base = auth::build_login_cookie_base(&xhh_cli::cookie::CookieJar::default(), &pkey, &hb_init);
                 let (jar, info) = auth::finalize_login_session(&client, home, &base, &profile).await;
                 auth::clear_pending(home);
                 if jar.has_user_pkey() {
@@ -266,7 +266,7 @@ async fn run_login_qr(home: &std::path::Path, timeout_override: u64, json: bool)
             Ok(auth::QrPoll::Need2fa) => {
                 let ck = client.cookie_header().unwrap_or("").to_string();
                 let _ = auth::save_pending(home, &serde_json::json!({"kind":"2fa","cookies":ck}));
-                eprintln!("\n检测到账号开启两步验证，请运行：xhh-search login 2fa <6位验证码>");
+                eprintln!("\n检测到账号开启两步验证，请运行：xhh-cli login 2fa <6位验证码>");
                 return ExitCode::from(1);
             }
             Ok(auth::QrPoll::Expired) => {
@@ -294,8 +294,8 @@ async fn run_login_qr(home: &std::path::Path, timeout_override: u64, json: bool)
 }
 
 
-fn print_write_result(r: &xiaoheihe_search::write_api::WriteResult, json: bool) {
-    use xiaoheihe_search::client::form_encode;
+fn print_write_result(r: &xhh_cli::write_api::WriteResult, json: bool) {
+    use xhh_cli::client::form_encode;
     if json {
         println!("{}", serde_json::to_string(r).unwrap_or_default());
         return;
@@ -318,10 +318,10 @@ fn print_write_result(r: &xiaoheihe_search::write_api::WriteResult, json: bool) 
     }
 }
 
-fn load_login_client(home: &std::path::Path, json: bool) -> Result<(xiaoheihe_search::cookie::CookieJar, Client), ExitCode> {
-    let jar = xiaoheihe_search::cookie::load_store(home);
+fn load_login_client(home: &std::path::Path, json: bool) -> Result<(xhh_cli::cookie::CookieJar, Client), ExitCode> {
+    let jar = xhh_cli::cookie::load_store(home);
     if !jar.has_user_pkey() {
-        let msg = "未登录，请先运行 xhh-search login qr 或 login send 完成登录";
+        let msg = "未登录，请先运行 xhh-cli login qr 或 login send 完成登录";
         if json {
             println!("{}", serde_json::json!({"ok":false,"msg":msg,"exit_code":1}).to_string());
         } else {
@@ -333,19 +333,19 @@ fn load_login_client(home: &std::path::Path, json: bool) -> Result<(xiaoheihe_se
     Ok((jar, client))
 }
 
-fn client_err_exit(e: xiaoheihe_search::client::ClientError, json: bool) -> ExitCode {
+fn client_err_exit(e: xhh_cli::client::ClientError, json: bool) -> ExitCode {
     let code = e.exit_code();
     if json {
         println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":code}).to_string());
     } else {
         eprintln!("{}", e);
-        if code == 5 { eprintln!("提示：先运行 xhh-search login token 补风控 cookie 后再重试（写请求本工具不会自动重发）"); }
+        if code == 5 { eprintln!("提示：先运行 xhh-cli login token 补风控 cookie 后再重试（写请求本工具不会自动重发）"); }
     }
     ExitCode::from(code as u8)
 }
 
 async fn run_write_cmd(cmd: &Command) -> ExitCode {
-    use xiaoheihe_search::write_api as w;
+    use xhh_cli::write_api as w;
     let home = home_path();
     let json = match cmd {
         Command::Comment { json, .. } | Command::Like { json, .. } | Command::Fav { json, .. } | Command::LikeComment { json, .. } => *json,
@@ -427,7 +427,7 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Command::LoginHelp => {
-                println!("{}", xiaoheihe_search::cli::LOGIN_USAGE);
+                println!("{}", xhh_cli::cli::LOGIN_USAGE);
                 ExitCode::SUCCESS
             }
             Command::Login(c) => run_login_cmd(c).await,
@@ -446,7 +446,7 @@ fn main() -> ExitCode {
                 }
             }
             Command::Selftest => {
-                use xiaoheihe_search::sign::generate_code;
+                use xhh_cli::sign::generate_code;
                 let vectors = [
                     ("/bbs/app/api/general/search/v1", 1700000000u64, "ABC123", "MPH4F94"),
                     ("/bbs/app/api/general/search/v1", 1700000000u64, "0123456789ABCDEF0123456789ABCDEF", "1GGFA18"),
@@ -454,16 +454,16 @@ fn main() -> ExitCode {
                 ];
                 let ok = vectors.iter().all(|(ep, ts, nonce, want)| generate_code(ep, *ts, nonce) == *want);
                 if ok {
-                    println!("[xhh-search] selftest OK");
+                    println!("[xhh-cli] selftest OK");
                     ExitCode::SUCCESS
                 } else {
-                    eprintln!("[xhh-search] selftest FAILED");
+                    eprintln!("[xhh-cli] selftest FAILED");
                     ExitCode::from(1)
                 }
             }
             Command::Check => {
                 let home = store::xhh_home();
-                println!("[xhh-search] check OK");
+                println!("[xhh-cli] check OK");
                 println!("XHH_HOME = {}", home.display());
                 ExitCode::SUCCESS
             }
@@ -475,7 +475,7 @@ fn main() -> ExitCode {
                         ExitCode::from(1)
                     }
                     Ok(r) => {
-                        let code = xiaoheihe_search::cli::search_exit_code(r.total);
+                        let code = xhh_cli::cli::search_exit_code(r.total);
                         if code != 0 {
                             eprintln!("没有结果，换个更短的词试试");
                             return ExitCode::from(code);
@@ -523,7 +523,7 @@ fn main() -> ExitCode {
 }
 
 async fn run_upload_cmd(cmd: &Command) -> ExitCode {
-    use xiaoheihe_search::write_api as w;
+    use xhh_cli::write_api as w;
     let (paths, yes, json) = match cmd {
         Command::Upload { paths, yes, json } => (paths, *yes, *json),
         _ => return ExitCode::from(2),
@@ -570,10 +570,10 @@ async fn run_upload_cmd(cmd: &Command) -> ExitCode {
         Err(msg) => {
             let is_captcha = msg.is_captcha();
             if json {
-                println!("{}", serde_json::json!({"ok":false,"msg":xiaoheihe_search::cookie::redact_secrets(&msg.to_string()),"exit_code": if is_captcha {5} else {1}}));
+                println!("{}", serde_json::json!({"ok":false,"msg":xhh_cli::cookie::redact_secrets(&msg.to_string()),"exit_code": if is_captcha {5} else {1}}));
             } else {
-                eprintln!("{}", xiaoheihe_search::cookie::redact_secrets(&msg.to_string()));
-                if is_captcha { eprintln!("提示：先运行 xhh-search login token 补风控 cookie 后再重试"); }
+                eprintln!("{}", xhh_cli::cookie::redact_secrets(&msg.to_string()));
+                if is_captcha { eprintln!("提示：先运行 xhh-cli login token 补风控 cookie 后再重试"); }
             }
             ExitCode::from(if is_captcha { 5 } else { 1 })
         }
@@ -583,7 +583,7 @@ async fn run_upload_cmd(cmd: &Command) -> ExitCode {
 async fn run_limits_cmd(json: bool) -> ExitCode {
     let home = home_path();
     let (_, client) = match load_login_client(&home, json) { Ok(v) => v, Err(c) => return c };
-    match xiaoheihe_search::write_api::get_post_limits(&client).await {
+    match xhh_cli::write_api::get_post_limits(&client).await {
         Ok(res) => {
             if json { println!("{}", serde_json::json!({"ok":true,"limits":res})); }
             else { println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default()); }
@@ -594,7 +594,7 @@ async fn run_limits_cmd(json: bool) -> ExitCode {
 }
 
 async fn run_post_cmd(cmd: &Command) -> ExitCode {
-    use xiaoheihe_search::write_api as w;
+    use xhh_cli::write_api as w;
     let (title, text, topics, imgs, link_tag, yes, json) = match cmd {
         Command::Post { title, text, topics, imgs, link_tag, yes, json } => (title, text, topics, imgs, link_tag, *yes, *json),
         _ => return ExitCode::from(2),
@@ -655,7 +655,7 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
     let urls = match w::upload_images(&client, &path_list).await {
         Ok(u) => u,
         Err(msg) => {
-            let clean = xiaoheihe_search::cookie::redact_secrets(&msg.to_string());
+            let clean = xhh_cli::cookie::redact_secrets(&msg.to_string());
             let code = if msg.is_captcha() { 5 } else { 1 };
             if json { println!("{}", serde_json::json!({"ok":false,"msg":clean,"exit_code":code})); } else { eprintln!("{}", clean); }
             return ExitCode::from(code);
@@ -683,7 +683,7 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
 }
 
 async fn run_vote_coin_cmd(cmd: &Command) -> ExitCode {
-    use xiaoheihe_search::write_api as w;
+    use xhh_cli::write_api as w;
     let home = home_path();
     let (action, link_id, form_res, yes, json) = match cmd {
         Command::Vote { link_id, options, yes, json } => {

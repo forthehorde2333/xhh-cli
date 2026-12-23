@@ -1,15 +1,15 @@
 mod common;
 use common::spawn_mock;
 use std::process::Command;
-use xiaoheihe_search::write_api::{comment_form, comment_support_form, favour_form};
+use xhh_cli::write_api::{comment_form, comment_support_form, favour_form};
 
 fn run_bin(args: &[&str], home: &std::path::Path, base_url: &str) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_xhh-search"))
+    Command::new(env!("CARGO_BIN_EXE_xhh-cli"))
         .args(args)
         .env("XHH_HOME", home)
         .env("XHH_API_BASE_URL", base_url)
         .output()
-        .expect("run xhh-search binary")
+        .expect("run xhh-cli binary")
 }
 
 fn tmp_dir(tag: &str) -> std::path::PathBuf {
@@ -51,7 +51,7 @@ fn dry_run_never_sends_network_requests_even_with_login_cookie() {
     let srv = spawn_mock(|_, _| (200, vec![], "{\"status\":\"ok\",\"result\":{}}".into()));
     let home = tmp_dir("dry");
     // Even if logged in locally, dry-run must not send
-    xiaoheihe_search::cookie::save_store(&home, &xiaoheihe_search::cookie::CookieJar::parse("user_pkey=PK_SECRET"), None).unwrap();
+    xhh_cli::cookie::save_store(&home, &xhh_cli::cookie::CookieJar::parse("user_pkey=PK_SECRET"), None).unwrap();
 
     let cases: Vec<Vec<&str>> = vec![
         vec!["comment", "198769120", "--text", "测试评论", "--img", "https://img/1.png", "--json"],
@@ -110,7 +110,7 @@ fn yes_with_login_sends_once_and_maps_captcha_to_exit_5() {
         }
     });
     let home = tmp_dir("yes");
-    xiaoheihe_search::cookie::save_store(&home, &xiaoheihe_search::cookie::CookieJar::parse("user_pkey=test-pkey; heybox_id=42"), None).unwrap();
+    xhh_cli::cookie::save_store(&home, &xhh_cli::cookie::CookieJar::parse("user_pkey=test-pkey; heybox_id=42"), None).unwrap();
 
     let out = run_bin(&["comment", "123", "--text", "你好世界", "--yes", "--json"], &home, &srv.base_url);
     assert!(out.status.success(), "stderr={} out={}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));

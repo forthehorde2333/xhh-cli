@@ -1,4 +1,4 @@
-use xiaoheihe_search::sign::{generate_code, normalize_endpoint};
+use xhh_cli::sign::{generate_code, normalize_endpoint};
 
 #[test]
 fn golden_vector_search_abc() {

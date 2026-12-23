@@ -1,5 +1,5 @@
-use xiaoheihe_search::auth::{filter_xhh_cookies, http_get_json_loopback, merge_risk_token_preserving_login, run_cdp_collect};
-use xiaoheihe_search::cookie::CookieJar;
+use xhh_cli::auth::{filter_xhh_cookies, http_get_json_loopback, merge_risk_token_preserving_login, run_cdp_collect};
+use xhh_cli::cookie::CookieJar;
 
 #[test]
 fn http_get_json_loopback_parses_keepalive_response() {

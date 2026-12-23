@@ -1,6 +1,6 @@
 mod common;
 use common::spawn_mock;
-use xiaoheihe_search::write_api::post_form_payload;
+use xhh_cli::write_api::post_form_payload;
 
 #[test]
 fn post_form_payload_builds_blocks_and_desc() {
@@ -29,7 +29,7 @@ fn post_form_payload_builds_blocks_and_desc() {
 
 #[test]
 fn post_cli_dry_run_and_limits_require_auth_correctly() {
-    let bin = env!("CARGO_BIN_EXE_xhh-search");
+    let bin = env!("CARGO_BIN_EXE_xhh-cli");
     // 缺 --text 参数错误
     let o1 = std::process::Command::new(bin).args(["post", "--title", "t"]).output().unwrap();
     assert_eq!(o1.status.code(), Some(2));
@@ -112,7 +112,7 @@ fn post_yes_runs_limits_upload_then_post_in_order() {
     png.extend_from_slice(&[0u8; 16]);
     std::fs::write(&img, png).unwrap();
 
-    let bin = env!("CARGO_BIN_EXE_xhh-search");
+    let bin = env!("CARGO_BIN_EXE_xhh-cli");
     let out = std::process::Command::new(bin)
         .env("XHH_HOME", &home)
         .env("XHH_API_BASE_URL", &srv.base_url)

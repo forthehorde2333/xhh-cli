@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use xiaoheihe_search::cookie::{
+use xhh_cli::cookie::{
     clear_login, cookie_store_path, load_store, redact_secrets, save_store, CookieJar, LOGIN_COOKIE_NAMES,
 };
 

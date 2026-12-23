@@ -1,13 +1,13 @@
 mod common;
 use common::spawn_mock;
 use base64::Engine;
-use xiaoheihe_search::auth::{
+use xhh_cli::auth::{
     build_login_cookie_base, clear_pending, encrypt_phone, extract_qr_param, load_pending, normalize_phone,
     parse_qr_state_response, pending_path, save_pending, sms_send, sms_verify, verify_2fa_with_client, QrPoll,
 };
-use xiaoheihe_search::client::Client;
-use xiaoheihe_search::cookie::CookieJar;
-use xiaoheihe_search::cli::{parse_args, Command, LoginCommand};
+use xhh_cli::client::Client;
+use xhh_cli::cookie::CookieJar;
+use xhh_cli::cli::{parse_args, Command, LoginCommand};
 
 #[test]
 fn normalize_phone_validates_cn_and_international() {
@@ -93,7 +93,7 @@ async fn sms_send_and_verify_use_rsa_phone_and_save_login() {
     let client = Client::with_cookie_and_base_url(None, &srv.base_url);
     sms_send(&client, "13800138000").await.unwrap();
     let (jar, profile) = sms_verify(&client, &home, "13800138000", "246810").await.unwrap();
-    assert!(xiaoheihe_search::cookie::load_store(&home).has_user_pkey(), "must persist into given home");
+    assert!(xhh_cli::cookie::load_store(&home).has_user_pkey(), "must persist into given home");
     std::fs::remove_dir_all(&home).unwrap();
     assert_eq!(profile["nickname"], "测试用户");
     assert!(jar.has_user_pkey());
@@ -139,7 +139,7 @@ async fn verify_2fa_uses_pending_cookies_and_clears_pending() {
     let jar = verify_2fa_with_client(&client, &home, "654321").await.unwrap();
     assert!(jar.has_user_pkey());
     assert!(load_pending(&home).is_none(), "pending must be cleared after 2fa");
-    let saved = xiaoheihe_search::cookie::load_store(&home);
+    let saved = xhh_cli::cookie::load_store(&home);
     assert!(saved.has_user_pkey());
     std::fs::remove_dir_all(&home).unwrap();
 }
@@ -167,7 +167,7 @@ fn cli_login_and_logout_parsing() {
 fn parse_qr_state_reads_pkey_from_set_cookie_when_body_lacks_it() {
     let env: serde_json::Value = serde_json::from_str(r#"{"status":"ok","result":{"error":"ok","profile":{"nickname":"abc","heybox_id":"123"}}}"#).unwrap();
     let set_cookies = vec!["pkey=FROM_SET_COOKIE_123; Path=/; HttpOnly".to_string()];
-    match xiaoheihe_search::auth::parse_qr_state_response_with_cookies(&env, &set_cookies) {
+    match xhh_cli::auth::parse_qr_state_response_with_cookies(&env, &set_cookies) {
         QrPoll::Ok { pkey, profile } => {
             assert_eq!(pkey, "FROM_SET_COOKIE_123");
             assert_eq!(profile["nickname"], "abc");
@@ -178,7 +178,7 @@ fn parse_qr_state_reads_pkey_from_set_cookie_when_body_lacks_it() {
 
 #[test]
 fn extract_query_param_reads_app_from_qr_url() {
-    assert_eq!(xiaoheihe_search::auth::extract_query_param("https://api.xiaoheihe.cn/account/qr_login/?qr=abc&app=heybox_chat", "app").as_deref(), Some("heybox_chat"));
-    assert_eq!(xiaoheihe_search::auth::extract_query_param("https://api.xiaoheihe.cn/account/qr_login/?qr=abc", "app"), None);
+    assert_eq!(xhh_cli::auth::extract_query_param("https://api.xiaoheihe.cn/account/qr_login/?qr=abc&app=heybox_chat", "app").as_deref(), Some("heybox_chat"));
+    assert_eq!(xhh_cli::auth::extract_query_param("https://api.xiaoheihe.cn/account/qr_login/?qr=abc", "app"), None);
 }
 

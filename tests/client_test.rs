@@ -1,4 +1,4 @@
-use xiaoheihe_search::client::{build_query, format_network_error};
+use xhh_cli::client::{build_query, format_network_error};
 
 #[test]
 fn build_query_contains_public_params_and_signature() {

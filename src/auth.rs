@@ -560,7 +560,7 @@ pub fn http_get_json_loopback(port: u16, path: &str) -> Result<serde_json::Value
 
 pub fn login_token_sync(home: &Path) -> Result<CookieJar, String> {
     let browser = find_browser_executable().ok_or_else(|| {
-        "未找到本机 Chrome 或 Edge。请安装 Edge/Chrome，或设置环境变量 XHH_BROWSER_PATH 指向浏览器可执行文件，或改用 xhh-search login import-cookie --stdin 导入 cookie".to_string()
+        "未找到本机 Chrome 或 Edge。请安装 Edge/Chrome，或设置环境变量 XHH_BROWSER_PATH 指向浏览器可执行文件，或改用 xhh-cli login import-cookie --stdin 导入 cookie".to_string()
     })?;
 
     // Pick a free localhost port

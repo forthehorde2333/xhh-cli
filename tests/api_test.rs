@@ -1,4 +1,4 @@
-use xiaoheihe_search::output::{clean_title, parse_comments_response, parse_search_response};
+use xhh_cli::output::{clean_title, parse_comments_response, parse_search_response};
 
 fn fixture(name: &str) -> String {
     std::fs::read_to_string(format!("{}/tests/fixtures/{}", env!("CARGO_MANIFEST_DIR"), name)).unwrap()

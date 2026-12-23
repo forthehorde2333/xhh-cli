@@ -1,7 +1,7 @@
 mod common;
 use std::path::Path;
 use common::spawn_mock;
-use xiaoheihe_search::write_api::{cos_authorization, image_dimensions, image_mime, upload_one};
+use xhh_cli::write_api::{cos_authorization, image_dimensions, image_mime, upload_one};
 
 fn make_png_bytes(w: u32, h: u32, payload_len: usize) -> Vec<u8> {
     let mut v = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
@@ -84,7 +84,7 @@ async fn upload_one_full_chain_against_mock_server() {
         (404, vec![], "{}".to_string())
     });
 
-    let client = xiaoheihe_search::client::Client::with_cookie_and_base_url(
+    let client = xhh_cli::client::Client::with_cookie_and_base_url(
         Some("user_pkey=test-pkey".to_string()), &srv.base_url,
     );
     let url = upload_one(&client, Path::new(&p), Some(&srv.base_url)).await.unwrap();
@@ -107,7 +107,7 @@ fn upload_cli_dry_run_and_param_errors_never_hit_network() {
     let bad = dir.join("a.txt");
     std::fs::write(&bad, b"hi").unwrap();
 
-    let bin = env!("CARGO_BIN_EXE_xhh-search");
+    let bin = env!("CARGO_BIN_EXE_xhh-cli");
     let out = std::process::Command::new(bin)
         .env("XHH_HOME", dir.join("home"))
         .env("XHH_API_BASE_URL", "http://127.0.0.1:1")
