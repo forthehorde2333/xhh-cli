@@ -193,9 +193,6 @@ pub async fn qr_start(client: &Client, app: &str) -> Result<(String, String, u64
 pub async fn qr_poll_once(client: &Client, qr: &str, app: &str) -> Result<QrPoll, ClientError> {
     let params = vec![("qr".to_string(), qr.to_string()), ("app".to_string(), app.to_string())];
     let (env, sc) = client.request_raw("GET", "/account/qr_state/", &params, None).await?;
-    if env.get("status").and_then(|v| v.as_str()) == Some("show_captcha") {
-        return Err(ClientError::CaptchaRequired("扫码状态接口触发验证码风控".to_string()));
-    }
     Ok(parse_qr_state_response_with_cookies(&env, &sc))
 }
 

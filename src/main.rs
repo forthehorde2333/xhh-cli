@@ -13,8 +13,18 @@ fn print_usage() {
 
 fn format_time(ts: i64) -> String {
     chrono::DateTime::from_timestamp(ts, 0)
-        .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
+        .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
         .unwrap_or_else(|| ts.to_string())
+}
+
+#[cfg(test)]
+mod audit_time_tests {
+    #[test]
+    fn format_time_uses_local_timezone() {
+        let ts: i64 = 1704067200;
+        let expect = chrono::DateTime::from_timestamp(ts, 0).unwrap().with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string();
+        assert_eq!(super::format_time(ts), expect);
+    }
 }
 
 fn print_search_human(r: &SearchResult, dir: &std::path::Path) {
@@ -504,8 +514,9 @@ fn main() -> ExitCode {
                 let client = Client::with_local_cookie_header(&home_path());
                 match api::comments(&client, &link_id, page, limit, &sort).await {
                     Err(e) => {
+                        if json { println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()})); }
                         eprintln!("接口/网络错误: {}", e);
-                        ExitCode::from(1)
+                        ExitCode::from(e.exit_code() as u8)
                     }
                     Ok(r) => {
                         let dir = store::save_comments(&r);

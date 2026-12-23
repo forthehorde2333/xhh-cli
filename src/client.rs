@@ -258,7 +258,10 @@ impl Client {
                 Ok(r) => r,
                 Err(e) => {
                     last_err = Some(ClientError::Network(format_network_error(e.is_timeout(), &redact_secrets(&e.to_string()))));
-                    continue;
+                    if method.eq_ignore_ascii_case("GET") {
+                        continue;
+                    }
+                    return Err(last_err.unwrap());
                 }
             };
 
@@ -270,7 +273,10 @@ impl Client {
                 Ok(t) => t,
                 Err(e) => {
                     last_err = Some(ClientError::Network(format!("读取响应失败: {}", redact_secrets(&e.to_string()))));
-                    continue;
+                    if method.eq_ignore_ascii_case("GET") {
+                        continue;
+                    }
+                    return Err(last_err.unwrap());
                 }
             };
 
@@ -283,7 +289,11 @@ impl Client {
                         e,
                         clip_chars(&redact_secrets(&text), 120)
                     )));
-                    continue;
+                    let code = status.as_u16();
+                    if method.eq_ignore_ascii_case("GET") && (code >= 500 || code == 429) {
+                        continue;
+                    }
+                    return Err(last_err.unwrap());
                 }
             };
 
@@ -294,14 +304,13 @@ impl Client {
             }
 
             if !status.is_success() {
-                match envelope_result(parsed.clone()) {
-                    Err(e @ ClientError::CaptchaRequired(_)) | Err(e @ ClientError::NotLoggedIn(_)) => return Err(e),
-                    _ => {
-                        let msg = parsed.get("msg").or_else(|| parsed.get("message")).and_then(|m| m.as_str()).unwrap_or("");
-                        let detail = if msg.is_empty() { format!("HTTP {}", status.as_u16()) } else { format!("HTTP {}: {}", status.as_u16(), msg) };
-                        return Err(ClientError::Network(redact_secrets(&detail)));
-                    }
+                let msg = parsed.get("msg").or_else(|| parsed.get("message")).and_then(|m| m.as_str()).unwrap_or("");
+                let detail = if msg.is_empty() { format!("HTTP {}", status.as_u16()) } else { format!("HTTP {}: {}", status.as_u16(), msg) };
+                last_err = Some(ClientError::Network(redact_secrets(&detail)));
+                if method.eq_ignore_ascii_case("GET") && (status.as_u16() >= 500 || status.as_u16() == 429) {
+                    continue;
                 }
+                return Err(last_err.unwrap());
             }
             return Ok((parsed, set_cookies));
         }
@@ -353,12 +362,10 @@ impl Client {
         envelope_result(v)
     }
 
-    pub async fn get_json(&self, endpoint: &str, params: &[(&str, String)]) -> Result<serde_json::Value, String> {
+    pub async fn get_json(&self, endpoint: &str, params: &[(&str, String)]) -> Result<serde_json::Value, ClientError> {
         let owned: Vec<(String, String)> = params.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
-        match self.request_raw("GET", endpoint, &owned, None).await {
-            Ok((v, _)) => Ok(v),
-            Err(ClientError::CaptchaRequired(m)) | Err(ClientError::NotLoggedIn(m)) | Err(ClientError::Business(m)) | Err(ClientError::Network(m)) => Err(m),
-        }
+        let (v, _) = self.request_raw("GET", endpoint, &owned, None).await?;
+        Ok(v)
     }
 }
 
