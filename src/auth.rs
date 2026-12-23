@@ -489,7 +489,7 @@ impl CdpClient {
                         return Ok(v.get("result").cloned().unwrap_or(serde_json::Value::Null));
                     }
                 }
-                Err(tungstenite::Error::Io(ref e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(tungstenite::Error::Io(ref e)) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
                 Err(e) => return Err(format!("CDP 读取失败: {}", e)),
@@ -508,8 +508,7 @@ pub fn run_cdp_collect(ws_url: &str, target_url: &str, max_polls: usize, poll_de
     let (ws, _) = tungstenite::connect(ws_url).map_err(|e| format!("连接 CDP WebSocket 失败: {}", e))?;
     let _ = ws.get_ref();
     if let tungstenite::stream::MaybeTlsStream::Plain(tcp) = ws.get_ref() {
-        let _ = tcp.set_nonblocking(false);
-        let _ = tcp.set_read_timeout(Some(std::time::Duration::from_millis(300)));
+        let _ = tcp.set_nonblocking(true);
         let _ = tcp.set_write_timeout(Some(std::time::Duration::from_secs(5)));
     }
     let mut cdp = CdpClient { ws, next_id: 0 };
@@ -522,13 +521,15 @@ pub fn run_cdp_collect(ws_url: &str, target_url: &str, max_polls: usize, poll_de
     cdp.call("Network.enable", serde_json::json!({}), Some(&session_id))?;
     cdp.call("Page.navigate", serde_json::json!({ "url": target_url }), Some(&session_id))?;
 
+    let mut delay = std::time::Duration::from_millis(150).min(poll_delay);
     for _ in 0..max_polls {
-        std::thread::sleep(poll_delay);
         let res = cdp.call("Network.getAllCookies", serde_json::json!({}), Some(&session_id))?;
         let jar = filter_xhh_cookies(&res);
         if jar.get("x_xhh_tokenid").map(|s| !s.is_empty()).unwrap_or(false) {
             return Ok(jar);
         }
+        std::thread::sleep(delay);
+        delay = (delay * 2).min(poll_delay);
     }
     Err("页面加载后仍未获取到 x_xhh_tokenid，请重试 login token".to_string())
 }
@@ -563,6 +564,11 @@ pub fn http_get_json_loopback(port: u16, path: &str) -> Result<serde_json::Value
     }
     let text = String::from_utf8_lossy(&buf);
     let (head, body) = text.split_once("\r\n\r\n").unwrap_or(("", text.as_ref()));
+    let first_line = head.lines().next().unwrap_or("");
+    let status_code = first_line.split_whitespace().nth(1).and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
+    if status_code != 200 {
+        return Err(format!("CDP loopback 返回非 200 状态码（HTTP {}）", status_code));
+    }
     if body.trim().is_empty() {
         return Err(format!("空响应（头 {} 字节，总读 {} 字节）", head.len(), buf.len()));
     }
@@ -602,10 +608,12 @@ pub fn login_token_sync(home: &Path) -> Result<CookieJar, String> {
 
     let _guard = BrowserGuard { child, profile_dir };
 
-    let ver_url = format!("http://127.0.0.1:{}/json/version", port);
     let mut ws_url: Option<String> = None;
     let mut last_probe_err = String::new();
-    for _ in 0..60 {
+    let probe_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut probes = 0usize;
+    while std::time::Instant::now() < probe_deadline {
+        probes += 1;
         match http_get_json_loopback(port, "/json/version") {
             Ok(resp) => {
                 if let Some(u) = resp.get("webSocketDebuggerUrl").and_then(|v| v.as_str()) {
@@ -619,8 +627,7 @@ pub fn login_token_sync(home: &Path) -> Result<CookieJar, String> {
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
-    let ws_url = ws_url.ok_or_else(|| format!("浏览器 CDP 端口 {} 在 15 秒内未就绪（最后探测错误: {}）", port, last_probe_err))?;
-    let _ = ver_url;
+    let ws_url = ws_url.ok_or_else(|| format!("浏览器 CDP 端口 {} 在 30 秒内（尝试 {} 次）未就绪，最后探测错误: {}", port, probes, last_probe_err))?;
 
     let token_jar = run_cdp_collect(&ws_url, "https://www.xiaoheihe.cn/app/bbs/home", 12, std::time::Duration::from_millis(1500))?;
 
@@ -632,3 +639,26 @@ pub fn login_token_sync(home: &Path) -> Result<CookieJar, String> {
 
 
 
+
+#[cfg(test)]
+mod audit_loopback_tests {
+    use std::io::Write;
+
+    #[test]
+    fn loopback_non_200_returns_err() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l.accept() {
+                let mut buf = [0u8; 512];
+                let _ = std::io::Read::read(&mut s, &mut buf);
+                let body = "{}";
+                let resp = format!("HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        let res = super::http_get_json_loopback(port, "/json/version");
+        let _ = h.join();
+        assert!(res.is_err(), "expected Err on HTTP 404, got {:?}", res);
+    }
+}
