@@ -531,6 +531,7 @@ fn main() -> ExitCode {
                 }
             }
             Command::Post { .. } => run_post_cmd(&cmd).await,
+            Command::MdRender { file, json } => run_md_render_cmd(file, json),
             Command::Vote { .. } | Command::Coin { .. } => run_vote_coin_cmd(&cmd).await,
             Command::Logout { all, json } => {
                 match auth::logout_local(&home_path(), all) {
@@ -754,92 +755,245 @@ async fn run_limits_cmd(json: bool) -> ExitCode {
     }
 }
 
+fn run_md_render_cmd(file: std::path::PathBuf, json: bool) -> ExitCode {
+    use xhh_cli::md_post;
+    let base_dir = file.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| std::path::PathBuf::from("."));
+    let content = match std::fs::read_to_string(&file) {
+        Ok(c) => c,
+        Err(e) => return write_json_err(&format!("读取 Markdown 文件失败 {}: {}", file.display(), e), 2, json, ""),
+    };
+    let r = md_post::render_markdown(&content, &base_dir);
+    // dry-render 校验所有本地图存在与格式
+    for im in &r.local_images {
+        if let Err(e) = md_post::validate_local_image_for_md(&im.path) {
+            return write_json_err(&e, 2, json, "");
+        }
+    }
+    let mut html_preview = r.html.clone();
+    for im in &r.local_images {
+        let ph = format!("{}{}__", md_post::LOCAL_IMG_PLACEHOLDER_PREFIX, im.index);
+        html_preview = html_preview.replace(&ph, &format!("preview://local/{}", im.index));
+    }
+    if json {
+        println!("{}", serde_json::json!({
+            "ok": true, "html": html_preview, "plain_text": r.plain_text,
+            "images": r.local_images, "external_images": r.external_images
+        }));
+    } else {
+        println!("{}", html_preview);
+    }
+    ExitCode::SUCCESS
+}
+
 async fn run_post_cmd(cmd: &Command) -> ExitCode {
     use xhh_cli::write_api as w;
+    use xhh_cli::md_post;
     let home = home_path();
-    let (title, text, topics, imgs, yes, json) = match cmd {
-        Command::Post { title, text, topics, imgs, yes, json } => (title, text, topics, imgs, *yes, *json),
+    let (title, text_opt, md_file, markdown_flag, rehost_external, topics, imgs, yes, json) = match cmd {
+        Command::Post { title, text, md_file, markdown, rehost_external, topics, imgs, yes, json } =>
+            (title, text.as_deref(), md_file.as_deref(), *markdown, *rehost_external, topics, imgs, *yes, *json),
         _ => return ExitCode::from(1),
     };
-    if title.trim().is_empty() || text.trim().is_empty() {
-        return write_json_err("帖子标题和正文不能为空", 2, json, "");
+    if text_opt.is_some() == md_file.is_some() {
+        return write_json_err("--text 与 --md-file 必须且只能提供一个", 2, json, "");
     }
+    let is_markdown = md_file.is_some() || markdown_flag;
     if let Err(e) = w::parse_topic_ids(topics) {
         return write_json_err(&e, 2, json, "");
     }
-    let mut preloaded: Vec<(std::path::PathBuf, Vec<u8>, String, u32, u32)> = Vec::new();
-    for (idx, p) in imgs.iter().enumerate() {
-        match w::read_local_image(p) {
-            Ok((b, mime, iw, ih)) => preloaded.push((p.clone(), b, mime.to_string(), iw, ih)),
-            Err(e) => return write_json_err(&format!("第 {} 张图片（{}）读取失败：{}", idx + 1, p.display(), e), 2, json, ""),
+
+    if !is_markdown {
+        let text = text_opt.unwrap_or("");
+        if title.trim().is_empty() || text.trim().is_empty() {
+            return write_json_err("帖子标题和正文不能为空", 2, json, "");
+        }
+        let mut preloaded: Vec<(std::path::PathBuf, Vec<u8>, String, u32, u32)> = Vec::new();
+        for (idx, p) in imgs.iter().enumerate() {
+            match w::read_local_image(p) {
+                Ok((b, mime, iw, ih)) => preloaded.push((p.clone(), b, mime.to_string(), iw, ih)),
+                Err(e) => return write_json_err(&format!("第 {} 张图片（{}）读取失败：{}", idx + 1, p.display(), e), 2, json, ""),
+            }
+        }
+        if !yes {
+            let local_info: Vec<(std::path::PathBuf, u32, u32)> = preloaded.iter().map(|(p, _, _, w, h)| (p.clone(), *w, *h)).collect();
+            let placeholder_urls: Vec<(String, u32, u32)> = local_info.iter().map(|(p, w, h)| (format!("待上传:{}", p.display()), *w, *h)).collect();
+            let form = w::post_form_payload(title, text, topics, &placeholder_urls).unwrap_or_default();
+            let form_obj: serde_json::Map<String, serde_json::Value> = form.into_iter().map(|(k, v)| (k, serde_json::Value::String(v))).collect();
+            if json {
+                println!("{}", serde_json::json!({
+                    "action":"post", "dry_run":true, "ok":true, "title":title, "link_tag":w::LINK_TAG,
+                    "preview": form_obj,
+                    "local_images":imgs.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+                    "msg":"post 预览（未查询 limits、未上传图片；preview 即待发送 form 字段，图片 url 待上传后填入）：加 --yes 才会实发"
+                }));
+            } else {
+                println!("[预览 dry_run: true] 加 --yes 后流程：查 limits → 上传 {} 张图 → 发布图文帖", imgs.len());
+                println!("标题: {} (link_tag={})", title, w::LINK_TAG);
+                println!("字数: {} | 话题: {}", text.chars().count(), form_obj.get("topic_ids").and_then(|v| v.as_str()).unwrap_or(""));
+                println!("正文预览: {}", form_obj.get("desc").and_then(|v| v.as_str()).unwrap_or(""));
+                for (p, _, _) in &local_info { println!("待上传本地图: {}", p.display()); }
+            }
+            return ExitCode::SUCCESS;
+        }
+        return (async {
+            if let Some(ex) = check_write_gate(w::ENDPOINT_POST, json) { return ex; }
+            let (_, client) = match load_login_client(&home, json) { Ok(v) => v, Err(c) => return c };
+            let limits = match w::get_post_limits(&client).await {
+                Ok(l) => l,
+                Err(e) => return client_err_exit(e, json),
+            };
+            if let Err(e) = w::check_post_limits(&limits, title, text, preloaded.len()) {
+                return write_json_err(&e, 1, json, "限额校验未通过: ");
+            }
+            let mut uploaded: Vec<(String, u32, u32)> = Vec::new();
+            for (idx, (p, b, mime, w, h)) in preloaded.iter().enumerate() {
+                if idx > 0 {
+                    let base = std::env::var("XHH_API_BASE_URL").unwrap_or_default();
+                    let cos_base = std::env::var("XHH_COS_BASE_URL_OVERRIDE").unwrap_or(base.clone());
+                    if !xhh_cli::throttle::is_loopback_url(&cos_base) { tokio::time::sleep(std::time::Duration::from_millis(800)).await; }
+                }
+                match w::upload_one_with_data(&client, p, b, mime, *w, *h, std::env::var("XHH_COS_BASE_URL_OVERRIDE").ok().as_deref()).await {
+                    Ok(u) => uploaded.push((u, *w, *h)),
+                    Err(e) => {
+                        let code = if e.is_captcha() { 5 } else { 1 };
+                        return write_json_err(&e.to_string(), code, json, "上传图片失败: ");
+                    }
+                }
+            }
+            let form = match w::post_form_payload(title, text, topics, &uploaded) {
+                Ok(f) => f, Err(e) => return write_json_err(&e, 2, json, ""),
+            };
+            match client.post_form(w::ENDPOINT_POST, &[], &form).await {
+                Ok(res) => {
+                    record_write_sent(w::ENDPOINT_POST);
+                    let lid = res.get("link_id").or_else(|| res.get("linkid")).map(|v| match v { serde_json::Value::String(s) => s.clone(), other => other.to_string() }).unwrap_or_default();
+                    if json { println!("{}", serde_json::json!({"ok":true,"action":"post","link_id":lid,"result":res})); }
+                    else if !lid.is_empty() { println!("发布成功，帖子 ID: {}", lid); }
+                    else { println!("发布成功"); }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => client_err_exit(e, json),
+            }
+        }).await;
+    }
+
+    // Markdown 模式
+    let (md_content, base_dir) = if let Some(mf) = md_file {
+        let bd = mf.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| std::path::PathBuf::from("."));
+        match std::fs::read_to_string(mf) {
+            Ok(c) => (c, bd),
+            Err(e) => return write_json_err(&format!("读取 Markdown 文件失败 {}: {}", mf.display(), e), 2, json, ""),
+        }
+    } else {
+        (text_opt.unwrap_or("").to_string(), std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")))
+    };
+    if title.trim().is_empty() {
+        return write_json_err("帖子标题不能为空", 2, json, "");
+    }
+    let rendered = md_post::render_markdown(&md_content, &base_dir);
+    for im in &rendered.local_images {
+        if let Err(e) = md_post::validate_local_image_for_md(&im.path) {
+            return write_json_err(&e, 2, json, "");
         }
     }
+    // 额外 --img 预检
+    let mut extra_preloaded: Vec<(std::path::PathBuf, Vec<u8>, String, u32, u32)> = Vec::new();
+    for (idx, p) in imgs.iter().enumerate() {
+        match w::read_local_image(p) {
+            Ok((b, mime, iw, ih)) => extra_preloaded.push((p.clone(), b, mime.to_string(), iw, ih)),
+            Err(e) => return write_json_err(&format!("第 {} 张 --img 图片（{}）读取失败：{}", idx + 1, p.display(), e), 2, json, ""),
+        }
+    }
+    let plain_for_limits = if rendered.plain_text.trim().is_empty() { title.trim() } else { rendered.plain_text.as_str() };
     if !yes {
-        let local_info: Vec<(std::path::PathBuf, u32, u32)> = preloaded.iter().map(|(p, _, _, w, h)| (p.clone(), *w, *h)).collect();
-        let placeholder_urls: Vec<(String, u32, u32)> = local_info.iter().map(|(p, w, h)| (format!("待上传:{}", p.display()), *w, *h)).collect();
-        let form = w::post_form_payload(title, text, topics, &placeholder_urls).unwrap_or_default();
+        let form = md_post::build_markdown_post_form(title, &rendered, &[], &[], &[], topics).unwrap_or_default();
         let form_obj: serde_json::Map<String, serde_json::Value> = form.into_iter().map(|(k, v)| (k, serde_json::Value::String(v))).collect();
         if json {
             println!("{}", serde_json::json!({
-                "action":"post", "dry_run":true, "ok":true, "title":title, "link_tag":w::LINK_TAG,
-                "preview": form_obj,
-                "local_images":imgs.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
-                "msg":"post 预览（未查询 limits、未上传图片；preview 即待发送 form 字段，图片 url 待上传后填入）：加 --yes 才会实发"
+                "action":"post", "dry_run":true, "ok":true, "markdown":true, "title":title, "link_tag":w::LINK_TAG,
+                "preview": form_obj, "images": rendered.local_images, "external_images": rendered.external_images,
+                "rehost_external": rehost_external,
+                "msg":"Markdown 发帖预览（本地图将在 --yes 时上传并替换 URL）：加 --yes 才会实发"
             }));
         } else {
-            println!("[预览 dry_run: true] 加 --yes 后流程：查 limits → 上传 {} 张图 → 发布图文帖", imgs.len());
-            println!("标题: {} (link_tag={})", title, w::LINK_TAG);
-            println!("字数: {} | 话题: {}", text.chars().count(), form_obj.get("topic_ids").and_then(|v| v.as_str()).unwrap_or(""));
-            println!("正文预览: {}", form_obj.get("desc").and_then(|v| v.as_str()).unwrap_or(""));
-            for (p, _, _) in &local_info { println!("待上传本地图: {}", p.display()); }
+            println!("[预览 dry_run: true] Markdown 发帖：内嵌本地图 {} 张，外链图 {} 张，额外 --img {} 张", rendered.local_images.len(), rendered.external_images.len(), imgs.len());
+            println!("标题: {}", title);
+            println!("正文预览: {}", rendered.plain_text.chars().take(200).collect::<String>());
         }
         return ExitCode::SUCCESS;
     }
-    if let Some(ex) = check_write_gate(xhh_cli::write_api::ENDPOINT_POST, json) { return ex; }
-    let (_, client) = match load_login_client(&home, json) { Ok(v) => v, Err(c) => return c };
-    let limits = match w::get_post_limits(&client).await {
-        Ok(l) => l,
-        Err(e) => return client_err_exit(e, json),
-    };
-    if let Err(e) = w::check_post_limits(&limits, title, text, preloaded.len()) {
-        return write_json_err(&e, 1, json, "限额校验未通过: ");
-    }
-    let mut uploaded: Vec<(String, u32, u32)> = Vec::new();
-    for (idx, (p, b, mime, w, h)) in preloaded.iter().enumerate() {
-        if idx > 0 {
-            let base = std::env::var("XHH_API_BASE_URL").unwrap_or_default();
-            let cos_base = std::env::var("XHH_COS_BASE_URL_OVERRIDE").unwrap_or(base.clone());
-            if !xhh_cli::throttle::is_loopback_url(&cos_base) {
-                tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    (async {
+        if let Some(ex) = check_write_gate(w::ENDPOINT_POST, json) { return ex; }
+        let (_, client) = match load_login_client(&home, json) { Ok(v) => v, Err(c) => return c };
+        let limits = match w::get_post_limits(&client).await { Ok(l) => l, Err(e) => return client_err_exit(e, json) };
+        let total_imgs = rendered.local_images.len() + extra_preloaded.len();
+        if let Err(e) = w::check_post_limits(&limits, title, plain_for_limits, total_imgs) {
+            return write_json_err(&e, 1, json, "限额校验未通过: ");
+        }
+        // 上传正文内嵌本地图
+        let mut uploaded_local: Vec<(std::path::PathBuf, String)> = Vec::new();
+        let mut upload_count = 0usize;
+        let cos_ov = std::env::var("XHH_COS_BASE_URL_OVERRIDE").ok();
+        for im in &rendered.local_images {
+            if upload_count > 0 {
+                let base = std::env::var("XHH_API_BASE_URL").unwrap_or_default();
+                let cb = cos_ov.clone().unwrap_or(base);
+                if !xhh_cli::throttle::is_loopback_url(&cb) { tokio::time::sleep(std::time::Duration::from_millis(800)).await; }
+            }
+            upload_count += 1;
+            match w::upload_one(&client, &im.path, cos_ov.as_deref()).await {
+                Ok(u) => uploaded_local.push((im.path.clone(), u)),
+                Err(e) => {
+                    let code = if e.is_captcha() { 5 } else { 1 };
+                    return write_json_err(&e.to_string(), code, json, "上传正文图片失败: ");
+                }
             }
         }
-        match w::upload_one_with_data(&client, p, b, mime, *w, *h, std::env::var("XHH_COS_BASE_URL_OVERRIDE").ok().as_deref()).await {
-            Ok(u) => uploaded.push((u, *w, *h)),
-            Err(e) => {
-                let is_cap = e.is_captcha();
-                let code = if is_cap { 5 } else { 1 };
-                return write_json_err(&e.to_string(), code, json, "上传图片失败: ");
+        // 上传额外 --img
+        let mut extra_uploaded: Vec<(String, u32, u32)> = Vec::new();
+        for (p, b, mime, iw, ih) in &extra_preloaded {
+            if upload_count > 0 {
+                let base = std::env::var("XHH_API_BASE_URL").unwrap_or_default();
+                let cb = cos_ov.clone().unwrap_or(base);
+                if !xhh_cli::throttle::is_loopback_url(&cb) { tokio::time::sleep(std::time::Duration::from_millis(800)).await; }
+            }
+            upload_count += 1;
+            match w::upload_one_with_data(&client, p, b, mime, *iw, *ih, cos_ov.as_deref()).await {
+                Ok(u) => extra_uploaded.push((u, *iw, *ih)),
+                Err(e) => {
+                    let code = if e.is_captcha() { 5 } else { 1 };
+                    return write_json_err(&e.to_string(), code, json, "上传 --img 图片失败: ");
+                }
             }
         }
-    }
-    let form = match w::post_form_payload(title, text, topics, &uploaded) {
-        Ok(f) => f,
-        Err(e) => return write_json_err(&e, 2, json, ""),
-    };
-    match client.post_form(w::ENDPOINT_POST, &[], &form).await {
-        Ok(res) => {
-            record_write_sent(w::ENDPOINT_POST);
-            let lid = res.get("link_id").or_else(|| res.get("linkid")).map(|v| match v {
-                serde_json::Value::String(s) => s.clone(),
-                other => other.to_string(),
-            }).unwrap_or_default();
-            if json { println!("{}", serde_json::json!({"ok":true,"action":"post","link_id":lid,"result":res})); }
-            else if !lid.is_empty() { println!("发布成功，帖子 ID: {}", lid); }
-            else { println!("发布成功"); }
-            ExitCode::SUCCESS
+        // 外链转存
+        let mut external_map: Vec<(String, String)> = Vec::new();
+        if rehost_external {
+            for url in &rendered.external_images {
+                match w::rehost_external_image(&client, url).await {
+                    Ok(new_url) => external_map.push((url.clone(), new_url)),
+                    Err(e) => {
+                        let code = if e.is_captcha() { 5 } else { 1 };
+                        return write_json_err(&e.to_string(), code, json, "外链图片转存失败（未发帖）: ");
+                    }
+                }
+            }
         }
-        Err(e) => client_err_exit(e, json),
-    }
+        let form = match md_post::build_markdown_post_form(title, &rendered, &uploaded_local, &external_map, &extra_uploaded, topics) {
+            Ok(f) => f, Err(e) => return write_json_err(&e, 2, json, ""),
+        };
+        match client.post_form(w::ENDPOINT_POST, &[], &form).await {
+            Ok(res) => {
+                record_write_sent(w::ENDPOINT_POST);
+                let lid = res.get("link_id").or_else(|| res.get("linkid")).map(|v| match v { serde_json::Value::String(s) => s.clone(), other => other.to_string() }).unwrap_or_default();
+                if json { println!("{}", serde_json::json!({"ok":true,"action":"post","link_id":lid,"result":res})); }
+                else if !lid.is_empty() { println!("发布成功，帖子 ID: {}", lid); }
+                else { println!("发布成功"); }
+                ExitCode::SUCCESS
+            }
+            Err(e) => client_err_exit(e, json),
+        }
+    }).await
 }
 
 async fn run_vote_coin_cmd(cmd: &Command) -> ExitCode {

@@ -15,7 +15,8 @@ pub enum Command {
     Review { appid: String, limit: u32, offset: u32, json: bool },
     GameDetail { appid: String, json: bool },
     Read { link_id: String, with_comments: bool, comment_top: u32, json: bool },
-    Post { title: String, text: String, topics: Vec<String>, imgs: Vec<std::path::PathBuf>, yes: bool, json: bool },
+    MdRender { file: std::path::PathBuf, json: bool },
+    Post { title: String, text: Option<String>, md_file: Option<std::path::PathBuf>, markdown: bool, rehost_external: bool, topics: Vec<String>, imgs: Vec<std::path::PathBuf>, yes: bool, json: bool },
     Upload { paths: Vec<std::path::PathBuf>, yes: bool, json: bool },
     Search {
         q: String,
@@ -312,6 +313,21 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
             }
             Ok(Command::Review { appid, limit: limit.min(50), offset, json })
         }
+        "md-render" => {
+            let mut file: Option<std::path::PathBuf> = None;
+            let mut json = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--file" => { i += 1; file = Some(std::path::PathBuf::from(args.get(i).ok_or_else(|| err("--file 缺少路径"))?)); }
+                    "--json" => json = true,
+                    other => return Err(err(&format!("未知参数 {}", other))),
+                }
+                i += 1;
+            }
+            let file = file.ok_or_else(|| err("md-render 需要 --file <markdown 文件>"))?;
+            Ok(Command::MdRender { file, json })
+        }
         "read" => {
             let mut input: Option<String> = None;
             let mut with_comments = false;
@@ -460,6 +476,9 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
             let mut text: Option<String> = None;
             let mut topics: Vec<String> = Vec::new();
             let mut imgs: Vec<std::path::PathBuf> = Vec::new();
+            let mut md_file: Option<std::path::PathBuf> = None;
+            let mut markdown = false;
+            let mut rehost_external = false;
             let mut yes = false;
             let mut json = false;
             let mut i = 1;
@@ -467,6 +486,9 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
                 match args[i].as_str() {
                     "--title" => { i += 1; title = Some(args.get(i).ok_or_else(|| err("--title 缺少值"))?.clone()); }
                     "--text" => { i += 1; text = Some(args.get(i).ok_or_else(|| err("--text 缺少值"))?.clone()); }
+                    "--markdown" => markdown = true,
+                    "--rehost-external" => rehost_external = true,
+                    "--md-file" => { i += 1; md_file = Some(std::path::PathBuf::from(args.get(i).ok_or_else(|| err("--md-file 缺少值"))?)); }
                     "--topic" => { i += 1; topics.push(args.get(i).ok_or_else(|| err("--topic 缺少值"))?.clone()); }
                     "--img" => { i += 1; imgs.push(std::path::PathBuf::from(args.get(i).ok_or_else(|| err("--img 缺少值"))?)); }
                     "--link-tag" => return Err(err("link_tag 已固定为 27（社区），不支持 --link-tag 自定义")),
@@ -477,8 +499,10 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
                 i += 1;
             }
             let title = title.ok_or_else(|| err("post 需要 --title"))?;
-            let text = text.ok_or_else(|| err("post 需要 --text"))?;
-            Ok(Command::Post { title, text, topics, imgs, yes, json })
+            if text.is_some() == md_file.is_some() {
+                return Err(err("--text 与 --md-file 必须且只能提供一个"));
+            }
+            Ok(Command::Post { title, text, md_file, markdown, rehost_external, topics, imgs, yes, json })
         }
         "vote" => {
             let mut link_id: Option<String> = None;
