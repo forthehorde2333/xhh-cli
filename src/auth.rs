@@ -293,7 +293,7 @@ pub struct LoginStatus {
 pub fn login_status_local(home: &Path) -> LoginStatus {
     let jar = load_store(home);
     let has_pk = jar.has_user_pkey();
-    let nickname = jar.get("nickname").map(|n| percent_decode(n)).filter(|n| !n.is_empty());
+    let nickname = jar.get("nickname").map(percent_decode).filter(|n| !n.is_empty());
     let heybox_id = jar.get("heybox_id").map(|s| s.to_string()).filter(|s| !s.is_empty());
     LoginStatus {
         logged_in: has_pk,

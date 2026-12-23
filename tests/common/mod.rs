@@ -46,7 +46,7 @@ where
     let requests = Arc::new(Mutex::new(Vec::new()));
     let reqs_clone = Arc::clone(&requests);
     let handle = std::thread::spawn(move || {
-        for (idx, stream) in listener.incoming().enumerate() {
+        for (_idx, stream) in listener.incoming().enumerate() {
             let Ok(mut s) = stream else { break };
             let mut buf = Vec::new();
             let mut tmp = [0u8; 1024];

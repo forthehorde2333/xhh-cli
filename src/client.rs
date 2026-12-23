@@ -268,7 +268,7 @@ impl Client {
             };
 
             if !status.is_success() {
-                if let Ok(v) = envelope_result(parsed.clone()) {
+                if envelope_result(parsed.clone()).is_ok() {
                     return Ok((parsed, set_cookies));
                 }
                 let msg = parsed.get("msg").or_else(|| parsed.get("message")).and_then(|m| m.as_str()).unwrap_or("");
