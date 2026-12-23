@@ -76,3 +76,189 @@ pub async fn like_or_fav(client: &Client, form: &[(String, String)]) -> Result<s
 pub async fn like_comment(client: &Client, form: &[(String, String)]) -> Result<serde_json::Value, ClientError> {
     client.post_form("/bbs/app/comment/support", &[], form).await
 }
+
+use hmac::{Hmac, KeyInit, Mac};
+use sha1::{Digest, Sha1};
+use std::path::{Path, PathBuf};
+
+pub fn image_mime(path: &Path) -> Result<&'static str, String> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Ok("image/png"),
+        "jpg" | "jpeg" => Ok("image/jpeg"),
+        "gif" => Ok("image/gif"),
+        "webp" => Ok("image/webp"),
+        _ => Err(format!("不支持的图片格式 {:?}（支持 png/jpg/jpeg/gif/webp）", path.display())),
+    }
+}
+
+pub fn image_dimensions(bytes: &[u8]) -> (u32, u32) {
+    if bytes.len() >= 24 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" && &bytes[12..16] == b"IHDR" {
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        return (w, h);
+    }
+    if bytes.len() >= 10 && &bytes[0..3] == b"GIF" {
+        let w = u16::from_le_bytes([bytes[6], bytes[7]]) as u32;
+        let h = u16::from_le_bytes([bytes[8], bytes[9]]) as u32;
+        return (w, h);
+    }
+    if bytes.len() >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        let mut i = 2usize;
+        while i + 4 <= bytes.len() {
+            if bytes[i] != 0xFF { i += 1; continue; }
+            while i < bytes.len() && bytes[i] == 0xFF { i += 1; }
+            if i >= bytes.len() { break; }
+            let marker = bytes[i];
+            i += 1;
+            if marker == 0xD8 || marker == 0xD9 || (0xD0..=0xD7).contains(&marker) { continue; }
+            if i + 2 > bytes.len() { break; }
+            let seg_len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+            if seg_len < 2 { break; }
+            if matches!(marker, 0xC0 | 0xC1 | 0xC2 | 0xC3) {
+                if i + 7 <= bytes.len() {
+                    let h = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]) as u32;
+                    let w = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
+                    return (w, h);
+                }
+            }
+            i += seg_len;
+        }
+    }
+    if bytes.len() >= 30 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        if &bytes[12..16] == b"VP8X" {
+            let w = 1 + (bytes[24] as u32 | ((bytes[25] as u32) << 8) | ((bytes[26] as u32) << 16));
+            let h = 1 + (bytes[27] as u32 | ((bytes[28] as u32) << 8) | ((bytes[29] as u32) << 16));
+            return (w, h);
+        }
+    }
+    (0, 0)
+}
+
+fn hmac_sha1_hex(key: &[u8], msg: &[u8]) -> String {
+    let mut mac = Hmac::<Sha1>::new_from_slice(key).expect("hmac key");
+    mac.update(msg);
+    mac.finalize().into_bytes().iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+pub fn cos_sign_key_hex(secret_key: &str, sign_time: &str) -> String {
+    hmac_sha1_hex(secret_key.as_bytes(), sign_time.as_bytes())
+}
+
+pub fn cos_authorization(sign_key_secret: &str, sign_time: &str, host: &str, uri: &str, secret_id: &str) -> String {
+    let sign_key_hex = cos_sign_key_hex(sign_key_secret, sign_time);
+    let http_string = format!("put\n{}\n\nhost={}\n", uri, host);
+    let mut hasher = Sha1::new();
+    hasher.update(http_string.as_bytes());
+    let http_sha1: String = hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+    let string_to_sign = format!("sha1\n{}\n{}\n", sign_time, http_sha1);
+    let signature = hmac_sha1_hex(sign_key_hex.as_bytes(), string_to_sign.as_bytes());
+    format!(
+        "q-sign-algorithm=sha1&q-ak={}&q-sign-time={}&q-key-time={}&q-header-list=host&q-url-param-list=&q-signature={}",
+        secret_id, sign_time, sign_time, signature
+    )
+}
+
+pub fn cos_put_url(bucket: &str, region: &str, key: &str) -> String {
+    let uri = if key.starts_with('/') { key.to_string() } else { format!("/{}", key) };
+    format!("https://{}.cos.{}.myqcloud.com{}", bucket, region, uri)
+}
+
+fn extract_credentials(res: &serde_json::Value) -> Result<(String, String, String, String, String), String> {
+    let cred = res.get("credentials").ok_or("upload_token 响应缺少 credentials")?;
+    let sid = cred.get("tmpSecretId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let skey = cred.get("tmpSecretKey").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let token = cred.get("sessionToken").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let st = match res.get("startTime") {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        _ => (chrono::Utc::now().timestamp() - 60).to_string(),
+    };
+    let et = match res.get("expiredTime") {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        _ => (chrono::Utc::now().timestamp() + 3600).to_string(),
+    };
+    if sid.is_empty() || skey.is_empty() || token.is_empty() {
+        return Err("upload_token credentials 字段不完整".to_string());
+    }
+    Ok((sid, skey, token, st, et))
+}
+
+pub async fn upload_one(client: &Client, path: &Path, cos_endpoint_override: Option<&str>) -> Result<String, String> {
+    let mime = image_mime(path)?;
+    let bytes = std::fs::read(path).map_err(|e| format!("读取图片失败: {}", crate::cookie::redact_secrets(&e.to_string())))?;
+    let (w, h) = image_dimensions(&bytes);
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("image.png").to_string();
+    let file_infos = serde_json::json!([{
+        "name": name, "mimetype": mime, "fsize": bytes.len(),
+        "width": w, "height": h, "duration": 0
+    }]).to_string();
+    let info_form = vec![
+        ("file_infos".to_string(), file_infos),
+        ("scope".to_string(), "bbs".to_string()),
+        ("need_cache".to_string(), "0".to_string()),
+    ];
+    let info = client.post_form("/bbs/app/api/qcloud/cos/upload/info/v2", &[], &info_form).await.map_err(|e| e.to_string())?;
+    let keys = info.get("keys").and_then(|v| v.as_array()).ok_or("upload_info 响应缺少 keys")?.clone();
+    let region = info.get("region").and_then(|v| v.as_str()).unwrap_or("ap-shanghai").to_string();
+    let bucket = info.get("bucket").and_then(|v| v.as_str()).ok_or("upload_info 响应缺少 bucket")?.to_string();
+
+    let mimetypes: Vec<&str> = keys.iter().map(|_| mime).collect();
+    let tok_form = vec![
+        ("bucket".to_string(), bucket.clone()),
+        ("keys".to_string(), serde_json::Value::Array(keys.clone()).to_string()),
+        ("mimetypes".to_string(), serde_json::to_string(&mimetypes).map_err(|e| e.to_string())?),
+    ];
+    let tok = client.post_form("/bbs/app/api/qcloud/cos/upload/token/v2", &[], &tok_form).await.map_err(|e| e.to_string())?;
+    let (sid, skey, token, st, et) = extract_credentials(&tok)?;
+    let sign_time = format!("{};{}", st, et);
+
+    let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(120)).build().map_err(|e| e.to_string())?;
+    for key_val in &keys {
+        let key = key_val.as_str().unwrap_or("");
+        let uri = if key.starts_with('/') { key.to_string() } else { format!("/{}", key) };
+        let (put_url, host) = if let Some(ov) = cos_endpoint_override {
+            (format!("{}{}", ov.trim_end_matches('/'), uri), url_host(ov))
+        } else {
+            (cos_put_url(&bucket, &region, key), format!("{}.cos.{}.myqcloud.com", bucket, region))
+        };
+        let auth = cos_authorization(&skey, &sign_time, &host, &uri, &sid);
+        let resp = http.put(&put_url)
+            .header("Content-Type", mime)
+            .header("Authorization", auth)
+            .header("x-cos-security-token", &token)
+            .body(bytes.clone())
+            .send().await.map_err(|e| format!("COS PUT 网络失败: {}", crate::cookie::redact_secrets(&e.to_string())))?;
+        if !resp.status().is_success() {
+            let code = resp.status().as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(format!("COS PUT 失败 HTTP {}: {}", code, crate::cookie::redact_secrets(&body.chars().take(200).collect::<String>())));
+        }
+    }
+
+    let cb_form = vec![
+        ("is_finished".to_string(), "True".to_string()),
+        ("keys".to_string(), serde_json::Value::Array(keys.clone()).to_string()),
+    ];
+    let cb = client.post_form("/bbs/app/api/qcloud/cos/upload/callback/v2", &[], &cb_form).await.map_err(|e| e.to_string())?;
+    cb.get("preview_urls").and_then(|v| v.as_array()).and_then(|a| a.first()).and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| "upload_callback 未返回 preview_urls[0]".to_string())
+}
+
+fn url_host(base: &str) -> String {
+    let s = base.split_once("://").map(|(_, r)| r).unwrap_or(base);
+    s.split('/').next().unwrap_or(s).to_string()
+}
+
+pub async fn upload_images(client: &Client, paths: &[PathBuf]) -> Result<Vec<String>, String> {
+    let mut urls = Vec::with_capacity(paths.len());
+    for (idx, p) in paths.iter().enumerate() {
+        match upload_one(client, p, None).await {
+            Ok(u) => urls.push(u),
+            Err(e) => return Err(format!("第 {} 张图片 {} 上传失败（已成功 {} 张，已上传图片不撤回）: {}", idx + 1, p.display(), urls.len(), e)),
+        }
+    }
+    Ok(urls)
+}

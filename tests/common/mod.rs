@@ -11,6 +11,7 @@ pub struct RecordedRequest {
     pub query: String,
     pub headers: Vec<(String, String)>,
     pub body: String,
+    pub body_bytes: Vec<u8>,
 }
 
 impl RecordedRequest {
@@ -94,7 +95,7 @@ where
                 Some((p, q)) => (p.to_string(), q.to_string()),
                 None => (target.to_string(), String::new()),
             };
-            let req = RecordedRequest { raw: String::from_utf8_lossy(&buf).to_string(), path, query, headers, body };
+            let req = RecordedRequest { raw: String::from_utf8_lossy(&buf).to_string(), path, query, headers, body, body_bytes: body_bytes.to_vec() };
             let (resp_idx, rec_for_cb) = {
                 let mut guard = reqs_clone.lock().unwrap();
                 guard.push(req);

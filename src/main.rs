@@ -426,6 +426,7 @@ fn main() -> ExitCode {
             }
             Command::Login(c) => run_login_cmd(c).await,
             Command::Comment { .. } | Command::Like { .. } | Command::Fav { .. } | Command::LikeComment { .. } => run_write_cmd(&cmd).await,
+            Command::Upload { .. } => run_upload_cmd(&cmd).await,
             Command::Logout { all, json } => {
                 match auth::logout_local(&home_path(), all) {
                     Ok(()) => {
@@ -510,4 +511,62 @@ fn main() -> ExitCode {
             }
         }
     })
+}
+
+async fn run_upload_cmd(cmd: &Command) -> ExitCode {
+    use xiaoheihe_search::write_api as w;
+    let (paths, yes, json) = match cmd {
+        Command::Upload { paths, yes, json } => (paths, *yes, *json),
+        _ => return ExitCode::from(2),
+    };
+    let mut info = Vec::new();
+    for p in paths {
+        let mime = match w::image_mime(p) {
+            Ok(m) => m,
+            Err(e) => { eprintln!("{}", e); return ExitCode::from(2); }
+        };
+        let bytes = match std::fs::read(p) {
+            Ok(b) => b,
+            Err(e) => { eprintln!("读取图片失败 {}: {}", p.display(), e); return ExitCode::from(2); }
+        };
+        let (width, height) = w::image_dimensions(&bytes);
+        info.push((p.clone(), serde_json::json!({
+            "path": p.display().to_string(), "name": p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+            "bytes": bytes.len(), "width": width, "height": height, "mimetype": mime
+        })));
+    }
+    if !yes {
+        if json {
+            println!("{}", serde_json::json!({"action":"upload","dry_run":true,"ok":true,"images":info.iter().map(|(_, j)| j.clone()).collect::<Vec<_>>(),"msg":"upload 预览：加 --yes 才会上传"}));
+        } else {
+            println!("[预览 dry_run: true] 将上传 {} 张图片（加 --yes 才会真正上传）：", info.len());
+            for (_, j) in &info {
+                println!("- {} ({}x{}, {} B, {})", j["path"].as_str().unwrap_or(""), j["width"], j["height"], j["bytes"], j["mimetype"].as_str().unwrap_or(""));
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+    let home = home_path();
+    let (_, client) = match load_login_client(&home, json) { Ok(v) => v, Err(c) => return c };
+    let path_list: Vec<std::path::PathBuf> = paths.iter().map(|p| (*p).clone()).collect();
+    match w::upload_images(&client, &path_list).await {
+        Ok(urls) => {
+            if json {
+                println!("{}", serde_json::json!({"ok":true,"action":"upload","urls":urls}));
+            } else {
+                for u in &urls { println!("{}", u); }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(msg) => {
+            let is_captcha = msg.contains("show_captcha") || msg.contains("风控");
+            if json {
+                println!("{}", serde_json::json!({"ok":false,"msg":xiaoheihe_search::cookie::redact_secrets(&msg),"exit_code": if is_captcha {5} else {1}}));
+            } else {
+                eprintln!("{}", xiaoheihe_search::cookie::redact_secrets(&msg));
+                if is_captcha { eprintln!("提示：先运行 xhh-search login token 补风控 cookie 后再重试"); }
+            }
+            ExitCode::from(if is_captcha { 5 } else { 1 })
+        }
+    }
 }
