@@ -24,6 +24,10 @@ pub enum Command {
         sort: String,
         json: bool,
     },
+    Comment { link_id: String, text: String, reply: String, root: String, imgs: Vec<String>, yes: bool, json: bool },
+    Like { link_id: String, undo: bool, yes: bool, json: bool },
+    Fav { link_id: String, undo: bool, folder: Option<String>, yes: bool, json: bool },
+    LikeComment { comment_id: String, link_id: Option<String>, yes: bool, json: bool },
     Login(LoginCommand),
     Logout { all: bool, json: bool },
     Check,
@@ -49,7 +53,7 @@ pub fn search_exit_code(total: usize) -> u8 {
     if total == 0 { 4 } else { 0 }
 }
 
-pub const USAGE: &str = "用法:\n  xhh-search search <关键词> [--type link|game|user|general] [--limit N] [--offset N] [--sort-filter S] [--time-range S] [--json]\n  xhh-search comments <link_id> [--page N] [--limit N] [--sort hot|new] [--json]\n  xhh-search login <qr|send|verify|sms|2fa|status|import-cookie>（见 xhh-search login --help）\n  xhh-search logout [--all] [--json]\n  xhh-search check\n  xhh-search --selftest\n";
+pub const USAGE: &str = "用法:\n  xhh-search search <关键词> [--type link|game|user|general] [--limit N] [--offset N] [--sort-filter S] [--time-range S] [--json]\n  xhh-search comments <link_id> [--page N] [--limit N] [--sort hot|new] [--json]\n  xhh-search login <qr|send|verify|sms|2fa|status|import-cookie>（见 xhh-search login --help）\n  xhh-search logout [--all] [--json]\n  xhh-search comment <link_id> --text 内容 [--reply ID] [--root ID] [--img URL]... [--yes] [--json]\n  xhh-search like <link_id> [--undo] [--yes] [--json]\n  xhh-search fav <link_id> [--undo] [--folder ID] [--yes] [--json]\n  xhh-search like-comment <comment_id> [--link <link_id>] [--yes] [--json]  （不支持取消）\n  xhh-search check\n  xhh-search --selftest\n";
 
 pub const LOGIN_USAGE: &str = "登录与凭据命令:\n  xhh-search login qr [--timeout <秒>] [--json]              扫码登录（终端二维码 + 链接）\n  xhh-search login send <手机号> [--json]                     发送短信验证码\n  xhh-search login verify <手机号> <验证码> [--json]          短信验证码登录\n  xhh-search login sms [--json]                               交互式短信登录（隐藏输入验证码）\n  xhh-search login 2fa <验证码> [--json]                      两步验证（need_google_check 后继续）\n  xhh-search login token [--json]                             用本机 Chrome/Edge 补风控 cookie x_xhh_tokenid\n  xhh-search login status [--json]                            查看当前登录状态\n  xhh-search login import-cookie [--stdin] [cookie串] [--json] 导入 cookie 字符串\n  xhh-search logout [--all] [--json]                          清除本机登录 cookie（默认保留风控 token，--all 全清）\n";
 
@@ -158,6 +162,68 @@ fn parse_login_args(args: &[String]) -> Result<Command, ArgError> {
     }
 }
 
+fn validate_digits_cli(field: &str, val: &str) -> Result<(), ArgError> {
+    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(err(&format!("{} 必须是纯数字 ID，收到 {}", field, val)));
+    }
+    Ok(())
+}
+
+fn parse_interact_args(args: &[String]) -> Result<Command, ArgError> {
+    let cmd_name = args[0].as_str();
+    let mut pos: Vec<String> = Vec::new();
+    let mut text: Option<String> = None;
+    let mut reply: Option<String> = None;
+    let mut root: Option<String> = None;
+    let mut imgs: Vec<String> = Vec::new();
+    let mut folder: Option<String> = None;
+    let mut link: Option<String> = None;
+    let mut undo = false;
+    let mut yes = false;
+    let mut json = false;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--text" if cmd_name == "comment" => { i += 1; text = Some(args.get(i).ok_or_else(|| err("--text 缺少参数值"))?.clone()); }
+            "--reply" if cmd_name == "comment" => { i += 1; reply = Some(args.get(i).ok_or_else(|| err("--reply 缺少参数值"))?.clone()); }
+            "--root" if cmd_name == "comment" => { i += 1; root = Some(args.get(i).ok_or_else(|| err("--root 缺少参数值"))?.clone()); }
+            "--img" if cmd_name == "comment" => { i += 1; imgs.push(args.get(i).ok_or_else(|| err("--img 缺少参数值"))?.clone()); }
+            "--folder" if cmd_name == "fav" => { i += 1; folder = Some(args.get(i).ok_or_else(|| err("--folder 缺少参数值"))?.clone()); }
+            "--link" if cmd_name == "like-comment" => { i += 1; link = Some(args.get(i).ok_or_else(|| err("--link 缺少参数值"))?.clone()); }
+            "--undo" if matches!(cmd_name, "like" | "fav") => undo = true,
+            "--undo" if cmd_name == "like-comment" => return Err(err("评论点赞（like-comment）暂不支持取消")),
+            "--yes" => yes = true,
+            "--json" => json = true,
+            other if other.starts_with("--") => return Err(err(&format!("未知参数 {}（命令 {}）", other, cmd_name))),
+            other => pos.push(other.to_string()),
+        }
+        i += 1;
+    }
+    if pos.len() != 1 {
+        return Err(err(&format!("{} 需要一个位置 ID 参数", cmd_name)));
+    }
+    validate_digits_cli(if cmd_name == "like-comment" { "comment_id" } else { "link_id" }, &pos[0])?;
+    match cmd_name {
+        "comment" => {
+            let t = text.ok_or_else(|| err("comment 需要 --text <内容>"))?;
+            let reply_v = reply.unwrap_or_else(|| "-1".into());
+            let root_v = root.unwrap_or_else(|| "-1".into());
+            crate::write_api::comment_form(&pos[0], &t, &reply_v, &root_v, &imgs).map_err(|e| err(&e))?;
+            Ok(Command::Comment { link_id: pos[0].clone(), text: t, reply: reply_v, root: root_v, imgs, yes, json })
+        }
+        "like" => Ok(Command::Like { link_id: pos[0].clone(), undo, yes, json }),
+        "fav" => {
+            if let Some(ref f) = folder { validate_digits_cli("folder_id", f)?; }
+            Ok(Command::Fav { link_id: pos[0].clone(), undo, folder, yes, json })
+        }
+        "like-comment" => {
+            if let Some(ref l) = link { validate_digits_cli("link_id", l)?; }
+            Ok(Command::LikeComment { comment_id: pos[0].clone(), link_id: link, yes, json })
+        }
+        _ => unreachable!(),
+    }
+}
+
 pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
     if args.is_empty() {
         return Ok(Command::Help);
@@ -167,6 +233,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
         "check" => return Ok(Command::Check),
         "--help" | "-h" | "help" => return Ok(Command::Help),
         "login" => return parse_login_args(&args[1..]),
+        "comment" | "like" | "fav" | "like-comment" => return parse_interact_args(args),
         "logout" => {
             let mut all = false;
             let mut json = false;

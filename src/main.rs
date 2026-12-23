@@ -286,6 +286,123 @@ async fn run_login_qr(home: &std::path::Path, timeout_override: u64, json: bool)
     }
 }
 
+
+fn print_write_result(r: &xiaoheihe_search::write_api::WriteResult, json: bool) {
+    use xiaoheihe_search::client::form_encode;
+    if json {
+        println!("{}", serde_json::to_string(r).unwrap_or_default());
+        return;
+    }
+    if r.dry_run {
+        println!("[预览 dry_run: true] 动作 {} —— 未发送任何写请求（加 --yes 才会真正执行）", r.action);
+        if let Some(lid) = &r.link_id { println!("  目标帖子 link_id: {}", lid); }
+        if let Some(cid) = &r.comment_id { println!("  目标评论 comment_id: {}", cid); }
+        let fields: Vec<(String, String)> = r.preview.as_array().map(|arr| {
+            arr.iter().filter_map(|pair| {
+                let a = pair.get(0).and_then(|v| v.as_str())?;
+                let b = pair.get(1).and_then(|v| v.as_str()).unwrap_or("");
+                Some((a.to_string(), b.to_string()))
+            }).collect()
+        }).unwrap_or_default();
+        println!("  表单参数: {}", form_encode(&fields));
+    } else {
+        println!("执行结果 ok={} | {} | msg={}", r.ok, r.action, r.msg);
+        if let Some(cid) = &r.comment_id { println!("  新评论 ID: {}", cid); }
+    }
+}
+
+fn load_login_client(home: &std::path::Path, json: bool) -> Result<(xiaoheihe_search::cookie::CookieJar, Client), ExitCode> {
+    let jar = xiaoheihe_search::cookie::load_store(home);
+    if !jar.has_user_pkey() {
+        let msg = "未登录，请先运行 xhh-search login qr 或 login send 完成登录";
+        if json {
+            println!("{}", serde_json::json!({"ok":false,"msg":msg,"exit_code":1}).to_string());
+        } else {
+            eprintln!("{}", msg);
+        }
+        return Err(ExitCode::from(1));
+    }
+    let client = Client::with_cookie_header(Some(jar.to_header())).with_persist(home);
+    Ok((jar, client))
+}
+
+fn client_err_exit(e: xiaoheihe_search::client::ClientError, json: bool) -> ExitCode {
+    let code = e.exit_code();
+    if json {
+        println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":code}).to_string());
+    } else {
+        eprintln!("{}", e);
+        if code == 5 { eprintln!("提示：先运行 xhh-search login token 补风控 cookie 后再重试（写请求本工具不会自动重发）"); }
+    }
+    ExitCode::from(code as u8)
+}
+
+async fn run_write_cmd(cmd: &Command) -> ExitCode {
+    use xiaoheihe_search::write_api as w;
+    let home = home_path();
+    let json = match cmd {
+        Command::Comment { json, .. } | Command::Like { json, .. } | Command::Fav { json, .. } | Command::LikeComment { json, .. } => *json,
+        _ => false,
+    };
+
+    let (action, link_id_opt, comment_id_opt, form_res): (&str, Option<String>, Option<String>, Result<Vec<(String, String)>, String>) = match cmd {
+        Command::Comment { link_id, text, reply, root, imgs, .. } => {
+            ("comment", Some(link_id.clone()), None, w::comment_form(link_id, text, reply, root, imgs))
+        }
+        Command::Like { link_id, undo, .. } => {
+            ("like", Some(link_id.clone()), None, Ok(w::favour_form(link_id, 1, !*undo, None)))
+        }
+        Command::Fav { link_id, undo, folder, .. } => {
+            ("fav", Some(link_id.clone()), None, Ok(w::favour_form(link_id, 2, !*undo, folder.as_deref())))
+        }
+        Command::LikeComment { comment_id, link_id, .. } => {
+            ("like-comment", link_id.clone(), Some(comment_id.clone()), Ok(w::comment_support_form(comment_id, link_id.as_deref())))
+        }
+        _ => return ExitCode::from(1),
+    };
+    let form = match form_res {
+        Ok(f) => f,
+        Err(msg) => {
+            if json { println!("{}", serde_json::json!({"ok":false,"msg":msg,"exit_code":2}).to_string()); } else { eprintln!("{}", msg); }
+            return ExitCode::from(2);
+        }
+    };
+    let preview_pairs: Vec<serde_json::Value> = form.iter().map(|(k, v)| serde_json::json!([k, v])).collect();
+    let preview_val = serde_json::Value::Array(preview_pairs);
+
+    let yes = match cmd {
+        Command::Comment { yes, .. } | Command::Like { yes, .. } | Command::Fav { yes, .. } | Command::LikeComment { yes, .. } => *yes,
+        _ => false,
+    };
+    if !yes {
+        let msg = format!("{} 预览：加 --yes 才会发送", action);
+        print_write_result(&w::WriteResult { action: action.into(), dry_run: true, ok: true, link_id: link_id_opt.clone(), comment_id: comment_id_opt.clone(), preview: preview_val, msg }, json);
+        return ExitCode::SUCCESS;
+    }
+
+    let (_jar, client) = match load_login_client(&home, json) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+
+    let send_res = match action {
+        "comment" => w::comment(&client, &form).await,
+        "like" | "fav" => w::like_or_fav(&client, &form).await,
+        _ => w::like_comment(&client, &form).await,
+    };
+
+    match send_res {
+        Ok(val) => {
+            let cid = val.get("comment_id").or_else(|| val.get("commentid")).or_else(|| val.get("id"))
+                .map(|v| match v { serde_json::Value::String(s) => s.clone(), o => o.to_string() });
+            let msg = val.get("msg").and_then(|m| m.as_str()).unwrap_or("成功");
+            print_write_result(&w::WriteResult { action: action.into(), dry_run: false, ok: true, link_id: link_id_opt, comment_id: cid.or(comment_id_opt), preview: serde_json::Value::Null, msg: msg.to_string() }, json);
+            ExitCode::SUCCESS
+        }
+        Err(e) => client_err_exit(e, json),
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = match parse_args(&args) {
@@ -307,6 +424,7 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Command::Login(c) => run_login_cmd(c).await,
+            Command::Comment { .. } | Command::Like { .. } | Command::Fav { .. } | Command::LikeComment { .. } => run_write_cmd(&cmd).await,
             Command::Logout { all, json } => {
                 match auth::logout_local(&home_path(), all) {
                     Ok(()) => {
