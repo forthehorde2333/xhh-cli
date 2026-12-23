@@ -264,7 +264,7 @@ async fn run_login_qr(home: &std::path::Path, timeout_override: u64, json: bool)
                 return ExitCode::from(1);
             }
             Ok(auth::QrPoll::Need2fa) => {
-                let ck = client.cookie_header().unwrap_or("").to_string();
+                let ck = client.cookie_header().unwrap_or_default().to_string();
                 let _ = auth::save_pending(home, &serde_json::json!({"kind":"2fa","cookies":ck}));
                 eprintln!("\n检测到账号开启两步验证，请运行：xhh-cli login 2fa <6位验证码>");
                 return ExitCode::from(1);

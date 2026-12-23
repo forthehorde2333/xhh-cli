@@ -164,7 +164,7 @@ pub fn envelope_result(envelope: serde_json::Value) -> Result<serde_json::Value,
 pub struct Client {
     http: reqwest::Client,
     pub base_url: String,
-    pub cookie_header: Option<String>,
+    cookie_inner: std::sync::Mutex<Option<String>>,
     persist_home: Option<PathBuf>,
 }
 
@@ -198,7 +198,7 @@ impl Client {
         Self {
             http,
             base_url: base_url.trim_end_matches('/').to_string(),
-            cookie_header: cookie_header.filter(|s| !s.trim().is_empty()),
+            cookie_inner: std::sync::Mutex::new(cookie_header.filter(|s| !s.trim().is_empty())),
             persist_home,
         }
     }
@@ -208,8 +208,8 @@ impl Client {
         self
     }
 
-    pub fn cookie_header(&self) -> Option<&str> {
-        self.cookie_header.as_deref()
+    pub fn cookie_header(&self) -> Option<String> {
+        self.cookie_inner.lock().ok().and_then(|g| g.clone())
     }
 
     pub async fn request_raw(
@@ -221,7 +221,8 @@ impl Client {
     ) -> Result<(serde_json::Value, Vec<String>), ClientError> {
         let ts = chrono::Utc::now().timestamp() as u64;
         let nonce = make_nonce(ts);
-        let query = if let Some(ref cookie) = self.cookie_header {
+        let ck_init = self.cookie_header();
+        let query = if let Some(ref cookie) = ck_init {
             let jar = CookieJar::parse(cookie);
             let hbid = jar.get("heybox_id").filter(|s| !s.is_empty()).or_else(|| jar.get("user_heybox_id"));
             let refs: Vec<(&str, String)> = params.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
@@ -249,7 +250,7 @@ impl Client {
                 .header("Referer", REFERER)
                 .header("Origin", "https://www.xiaoheihe.cn")
                 .header("Accept", "application/json, text/plain, */*");
-            if let Some(ref ck) = self.cookie_header {
+            if let Some(ck) = self.cookie_header() {
                 req = req.header("Cookie", ck);
             }
 
@@ -309,13 +310,31 @@ impl Client {
     }
 
     fn persist_cookies(&self, set_cookies: &[String]) {
-        let Some(ref home) = self.persist_home else { return };
-        if set_cookies.is_empty() { return; }
-        let mut jar = load_store(home);
+        if set_cookies.is_empty() {
+            return;
+        }
+        let mut jar = match self.cookie_header() {
+            Some(h) => CookieJar::parse(&h),
+            None => CookieJar::default(),
+        };
+        if let Some(ref home) = self.persist_home {
+            let disk = load_store(home);
+            for (k, v) in &disk.pairs {
+                if jar.get(k).is_none() {
+                    jar.set(k, v);
+                }
+            }
+        }
         for sc in set_cookies {
             jar.absorb_set_cookie(sc);
         }
-        let _ = save_store(home, &jar, None);
+        if let Some(ref home) = self.persist_home {
+            let _ = save_store(home, &jar, None);
+        }
+        let hdr = jar.to_header();
+        if let Ok(mut guard) = self.cookie_inner.lock() {
+            *guard = if hdr.is_empty() { None } else { Some(hdr) };
+        }
     }
 
     pub async fn post_form(

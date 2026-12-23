@@ -298,8 +298,8 @@ pub async fn verify_2fa_with_client(client: &Client, home: &Path, code6: &str) -
     let body_pkey = res_val.get("pkey").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string());
     let base_str = pending.get("cookies").and_then(|v| v.as_str()).unwrap_or("");
     let mut base = CookieJar::parse(base_str);
-    if let Some(ref ck) = client.cookie_header {
-        base.merge_from(&CookieJar::parse(ck));
+    if let Some(ck) = client.cookie_header() {
+        base.merge_from(&CookieJar::parse(&ck));
     }
     for sc in &set_cookies {
         base.absorb_set_cookie(sc);

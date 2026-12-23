@@ -102,6 +102,15 @@ impl CookieJar {
                             return true;
                         }
                     }
+                } else if k.trim().eq_ignore_ascii_case("expires") {
+                    let vs = v.trim();
+                    let parsed = chrono::DateTime::parse_from_rfc2822(vs)
+                        .or_else(|_| chrono::DateTime::parse_from_str(vs, "%a, %d %b %Y %H:%M:%S %Z"));
+                    if let Ok(dt) = parsed {
+                        if dt.with_timezone(&chrono::Utc) < chrono::Utc::now() {
+                            return true;
+                        }
+                    }
                 }
             }
         }
@@ -147,24 +156,44 @@ pub fn save_store(home: &Path, jar: &CookieJar, meta: Option<&serde_json::Value>
         .and_then(|m| m.get("ua"))
         .and_then(|v| v.as_str())
         .unwrap_or(crate::client::USER_AGENT);
+    static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let path = cookie_store_path(home);
+    let cookie_hdr = jar.to_header();
+    if let Ok(existing) = std::fs::read_to_string(&path) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&existing) {
+            let same = val.get("cookie").and_then(|v| v.as_str()) == Some(cookie_hdr.as_str())
+                && val.get("pkey").and_then(|v| v.as_str()).unwrap_or("") == pkey
+                && val.get("heybox_id").and_then(|v| v.as_str()).unwrap_or("") == heybox_id
+                && val.get("ua").and_then(|v| v.as_str()).unwrap_or(ua) == ua;
+            if same {
+                return Ok(());
+            }
+        }
+    }
     let saved_at = chrono::Utc::now().timestamp();
     let out = serde_json::json!({
-        "cookie": jar.to_header(),
+        "cookie": cookie_hdr,
         "pkey": pkey,
         "heybox_id": heybox_id,
         "ua": ua,
         "saved_at": saved_at,
     });
-    let path = cookie_store_path(home);
-    let tmp = path.with_extension("json.tmp");
+    let tmp_name = format!("cookies.json.tmp-{}-{}", std::process::id(), NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let tmp = path.with_file_name(tmp_name);
     let text = serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, text).map_err(|e| format!("写入凭据临时文件失败: {}", e))?;
+    if let Err(e) = std::fs::write(&tmp, text) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("写入凭据临时文件失败: {}", e));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
     }
-    std::fs::rename(&tmp, &path).map_err(|e| format!("替换凭据文件失败: {}", e))?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("替换凭据文件失败: {}", e));
+    }
     Ok(())
 }
 
