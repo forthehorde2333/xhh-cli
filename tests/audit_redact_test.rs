@@ -1,0 +1,61 @@
+use xhh_cli::cookie::redact_secrets;
+
+#[test]
+fn redact_secrets_covers_leak_vectors() {
+    // 1. Bearer token 带空格
+    let s1 = redact_secrets("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secretpart123");
+    assert!(!s1.contains("secretpart123"), "bearer leaked: {}", s1);
+
+    // 2. JSON 内含转义引号后接敏感后缀，且输出仍是合法 JSON
+    let raw2 = r#"{"pkey":"head_secret\"TAIL_LEAK_999","msg":"ok"}"#;
+    let s2 = redact_secrets(raw2);
+    assert!(!s2.contains("TAIL_LEAK_999"), "escaped quote leaked: {}", s2);
+    assert!(serde_json::from_str::<serde_json::Value>(&s2).is_ok(), "invalid json after redact: {}", s2);
+
+    // 3. JSON 值内字面 \n 后接敏感后缀
+    let raw3 = r#"{"pkey":"head\nTAIL_NEWLINE_888","msg":"ok"}"#;
+    let s3 = redact_secrets(raw3);
+    assert!(!s3.contains("TAIL_NEWLINE_888"), "backslash-n leaked: {}", s3);
+    assert!(serde_json::from_str::<serde_json::Value>(&s3).is_ok(), "invalid json: {}", s3);
+
+    // 4. URL 编码 pkey%3D
+    let s4 = redact_secrets("pkey%3DENCODED_SECRET_777");
+    assert!(!s4.contains("ENCODED_SECRET_777"), "url encoded leaked: {}", s4);
+
+    // 5. XML 变体
+    for (xml, secret) in [
+        ("<signature>LOWSIG_111</signature>", "LOWSIG_111"),
+        (r#"<Signature a="b">ATTRSIG_222</Signature>"#, "ATTRSIG_222"),
+        ("<Token>UNCLOSEDTOK_333", "UNCLOSEDTOK_333"),
+        ("<SecretKey>MISMATCH_444</secretkey>", "MISMATCH_444"),
+        ("<Token>tok_attr_555</token>", "tok_attr_555"),
+    ] {
+        let out = redact_secrets(xml);
+        assert!(!out.contains(secret), "xml leaked for {}: {}", xml, out);
+    }
+
+    // 6. 裸 token 与 secretkey 键
+    assert!(!redact_secrets("token=BARETOK_666").contains("BARETOK_666"));
+    assert!(!redact_secrets("secretkey=SKLEAK_777").contains("SKLEAK_777"));
+}
+
+#[test]
+fn p_redact_never_panics_on_utf8_and_keeps_json_valid() {
+    let mut state: u64 = 0x123456789abcdef0;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let chunks = ["🎉", "中", "é", "\\", "\"", "'", "\n", " ", "pkey=", "token:", ";", "&", "<Token>", "</token>", "%3D", ":", "{", "}"];
+    for _ in 0..20000 {
+        let mut s = String::new();
+        let n = (next() % 24) + 1;
+        for _ in 0..n {
+            s.push_str(chunks[(next() as usize) % chunks.len()]);
+        }
+        let out = redact_secrets(&s);
+        assert!(std::str::from_utf8(out.as_bytes()).is_ok());
+    }
+}

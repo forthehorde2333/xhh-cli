@@ -209,7 +209,7 @@ pub fn clear_login(jar: &mut CookieJar, all: bool) {
 
 /// Redact sensitive key/value pairs, JSON string values and mainland mobile numbers.
 pub fn redact_secrets(text: &str) -> String {
-    const KEYS: [&str; 13] = ["user_pkey", "x_xhh_tokenid", "phone_num", "tmpsecretkey", "tmpsecretid", "sessiontoken", "securitytoken", "authorization", "signature", "pkey", "phone", "code", "q-ak"];
+    const KEYS: [&str; 15] = ["user_pkey", "x_xhh_tokenid", "phone_num", "tmpsecretkey", "tmpsecretid", "sessiontoken", "securitytoken", "authorization", "signature", "pkey", "phone", "code", "q-ak", "token", "secretkey"];
     let b = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
@@ -220,29 +220,57 @@ pub fn redact_secrets(text: &str) -> String {
                 let kb = key.as_bytes();
                 if i + kb.len() <= b.len() && text.as_bytes()[i..i + kb.len()].eq_ignore_ascii_case(kb) {
                     let mut j = i + kb.len();
-                    // skip optional closing quote and whitespace before ':' or '='
                     while j < b.len() && (b[j] == b'"' || b[j] == b'\'' || b[j].is_ascii_whitespace()) {
                         j += 1;
                     }
-                    if j < b.len() && (b[j] == b'=' || b[j] == b':') {
+                    if b[j..].starts_with(b"%3D") {
+                        j += 3;
+                    } else if j < b.len() && (b[j] == b'=' || b[j] == b':') {
                         j += 1;
-                        while j < b.len() && (b[j] == b'"' || b[j] == b'\'' || b[j].is_ascii_whitespace()) {
+                    } else {
+                        continue;
+                    }
+                    while j < b.len() && b[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    let quote = if j < b.len() && (b[j] == b'"' || b[j] == b'\'') { Some(b[j]) } else { None };
+                    let vstart = j;
+                    if quote.is_some() {
+                        j += 1; // 跳过起始引号，替换文本包含起始与闭合引号之间全部内容
+                    }
+                    if key == "authorization" && j + 7 <= b.len() && b[j..j + 7].eq_ignore_ascii_case(b"bearer ") {
+                        j += 7;
+                    }
+                    while j < b.len() {
+                        if quote.is_some() && b[j] == b'\\' {
+                            // 跳过转义对（反斜杠 + 下一个完整 UTF-8 字符）
                             j += 1;
+                            if j < b.len() {
+                                j += text[j..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+                            }
+                            continue;
                         }
-                        let vstart = j;
-                        while j < b.len() {
-                            let c = b[j];
-                            if c == b';' || c == b'&' || c.is_ascii_whitespace() || c == b'"' || c == b'\'' || c == b',' || c == b'}' || c == b']' {
+                        let ch = text[j..].chars().next().unwrap();
+                        if let Some(q) = quote {
+                            if b[j] == q {
+                                break; // 闭合引号留给后续原文输出，保持 JSON 合法
+                            }
+                            j += ch.len_utf8();
+                        } else {
+                            if ch == ';' || ch == '&' || ch.is_whitespace() || ch == '"' || ch == '\'' || ch == ',' || ch == '}' || ch == ']' {
                                 break;
                             }
-                            j += 1;
+                            j += ch.len_utf8();
                         }
-                        if j > vstart {
-                            out.push_str(&text[i..vstart]);
-                            out.push_str("<redacted>");
-                            i = j;
-                            matched = true;
+                    }
+                    if j > vstart {
+                        out.push_str(&text[i..vstart]);
+                        if let Some(q) = quote {
+                            out.push(q as char);
                         }
+                        out.push_str("<redacted>");
+                        i = j;
+                        matched = true;
                     }
                 }
                 if matched {
@@ -260,24 +288,45 @@ pub fn redact_secrets(text: &str) -> String {
 }
 
 fn mask_xml_secrets(s: &str) -> String {
-    const TAGS: [&str; 6] = ["Signature", "SecurityToken", "SecretId", "SecretKey", "Token", "Authorization"];
+    const TAGS: [&str; 6] = ["signature", "securitytoken", "secretid", "secretkey", "token", "authorization"];
     let mut cur = s.to_string();
     for tag in TAGS {
-        let open = format!("<{}>", tag);
-        let close = format!("</{}>", tag);
+        let lower_orig = cur.to_lowercase();
+        let needle = format!("<{}", tag);
+        let close_needle = format!("</{}", tag);
         let mut out = String::with_capacity(cur.len());
-        let mut rest = cur.as_str();
-        while let Some(p) = rest.find(&open) {
-            out.push_str(&rest[..p]);
-            let after = &rest[p + open.len()..];
-            if let Some(q) = after.find(&close) {
-                out.push_str(&open);
+        let mut pos = 0;
+        while pos < cur.len() {
+            let Some(rel) = lower_orig[pos..].find(&needle) else {
+                out.push_str(&cur[pos..]);
+                break;
+            };
+            let p = pos + rel;
+            let after = p + needle.len();
+            if after >= cur.len() || !(cur.as_bytes()[after] == b'>' || cur.as_bytes()[after].is_ascii_whitespace()) {
+                out.push_str(&cur[pos..after]);
+                pos = after;
+                continue;
+            }
+            let Some(rel_gt) = cur[after..].find('>') else {
+                out.push_str(&cur[pos..]);
+                break;
+            };
+            let open_end = after + rel_gt + 1;
+            out.push_str(&cur[pos..open_end]);
+            if let Some(cpos_rel) = lower_orig[open_end..].find(&close_needle) {
+                let cpos = open_end + cpos_rel;
+                let close_gt = cur[cpos..].find('>').map(|g| cpos + g + 1).unwrap_or(cur.len());
                 out.push_str("<redacted>");
-                out.push_str(&close);
-                rest = &after[q + close.len()..];
-            } else { break; }
+                out.push_str(&cur[cpos..close_gt]);
+                pos = close_gt;
+            } else {
+                let rest = &cur[open_end..];
+                let end_off = rest.find(|c| c == '<' || c == '\n').unwrap_or(rest.len());
+                out.push_str("<redacted>");
+                pos = open_end + end_off;
+            }
         }
-        out.push_str(rest);
         cur = out;
     }
     cur
