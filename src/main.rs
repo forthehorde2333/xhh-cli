@@ -231,10 +231,11 @@ async fn run_login_qr(home: &std::path::Path, timeout_override: u64, json: bool)
         println!("登录链接（如二维码扫不出可复制到工具生成二维码）：\n{}", qr_url);
         println!("请使用小黑盒 App 扫码，等待确认...（超时 {} 秒）", if timeout_override > 0 { timeout_override } else { expire });
     }
+    let app_param = auth::extract_query_param(&qr_url, "app").unwrap_or_else(|| "web".to_string());
     let wait_secs = if timeout_override > 0 { timeout_override } else { expire };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait_secs);
     loop {
-        match auth::qr_poll_once(&client, &qr, "web").await {
+        match auth::qr_poll_once(&client, &qr, &app_param).await {
             Ok(auth::QrPoll::Wait) | Ok(auth::QrPoll::Ready) => {
                 if !json { eprint!("."); let _ = std::io::Write::flush(&mut std::io::stderr()); }
             }

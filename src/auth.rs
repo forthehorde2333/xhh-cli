@@ -72,6 +72,10 @@ pub enum QrPoll {
 }
 
 pub fn parse_qr_state_response(envelope: &serde_json::Value) -> QrPoll {
+    parse_qr_state_response_with_cookies(envelope, &[])
+}
+
+pub fn parse_qr_state_response_with_cookies(envelope: &serde_json::Value, set_cookies: &[String]) -> QrPoll {
     let status = envelope.get("status").and_then(|v| v.as_str()).unwrap_or("");
     if status == "need_google_check" {
         return QrPoll::Need2fa;
@@ -86,7 +90,14 @@ pub fn parse_qr_state_response(envelope: &serde_json::Value) -> QrPoll {
         "wait" => QrPoll::Wait,
         "ready" => QrPoll::Ready,
         "ok" => {
-            let pkey = result.get("pkey").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let mut pkey = result.get("pkey").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if pkey.is_empty() {
+                let mut jar = CookieJar::default();
+                for sc in set_cookies {
+                    jar.absorb_set_cookie(sc);
+                }
+                pkey = jar.get("pkey").or_else(|| jar.get("user_pkey")).unwrap_or("").to_string();
+            }
             if pkey.is_empty() {
                 QrPoll::Cancelled("服务端未返回 pkey".to_string())
             } else {
@@ -98,6 +109,18 @@ pub fn parse_qr_state_response(envelope: &serde_json::Value) -> QrPoll {
             QrPoll::Cancelled(match msg { Some(m) => m.to_string(), None if other.is_empty() => "二维码状态异常".to_string(), None => other.to_string() })
         }
     }
+}
+
+pub fn extract_query_param(url: &str, key: &str) -> Option<String> {
+    let qpos = url.find('?')?;
+    let prefix = format!("{}=", key);
+    for seg in url[qpos + 1..].split('&') {
+        if let Some(val) = seg.strip_prefix(&prefix) {
+            let decoded = percent_decode(val);
+            if !decoded.is_empty() { return Some(decoded); }
+        }
+    }
+    None
 }
 
 pub fn extract_qr_param(qr_url: &str) -> Result<String, String> {
@@ -162,8 +185,8 @@ pub async fn qr_start(client: &Client, app: &str) -> Result<(String, String, u64
 
 pub async fn qr_poll_once(client: &Client, qr: &str, app: &str) -> Result<QrPoll, ClientError> {
     let params = vec![("qr".to_string(), qr.to_string()), ("app".to_string(), app.to_string())];
-    let (env, _) = client.request_raw("GET", "/account/qr_state/", &params, None).await?;
-    Ok(parse_qr_state_response(&env))
+    let (env, sc) = client.request_raw("GET", "/account/qr_state/", &params, None).await?;
+    Ok(parse_qr_state_response_with_cookies(&env, &sc))
 }
 
 pub async fn restore_login_envelope(client: &Client) -> Result<(serde_json::Value, Vec<String>), ClientError> {
@@ -593,4 +616,6 @@ pub fn login_token_sync(home: &Path) -> Result<CookieJar, String> {
     save_store(home, &local, None)?;
     Ok(local)
 }
+
+
 

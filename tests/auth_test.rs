@@ -162,3 +162,23 @@ fn cli_login_and_logout_parsing() {
     assert!(matches!(parse_args(&["login".into(), "token".into(), "--json".into()]).unwrap(), Command::Login(LoginCommand::Token { json: true })));
     assert!(matches!(parse_args(&["login".into(), "token".into(), "--json".into()]).unwrap(), Command::Login(LoginCommand::Token { json: true })));
 }
+
+#[test]
+fn parse_qr_state_reads_pkey_from_set_cookie_when_body_lacks_it() {
+    let env: serde_json::Value = serde_json::from_str(r#"{"status":"ok","result":{"error":"ok","profile":{"nickname":"abc","heybox_id":"123"}}}"#).unwrap();
+    let set_cookies = vec!["pkey=FROM_SET_COOKIE_123; Path=/; HttpOnly".to_string()];
+    match xiaoheihe_search::auth::parse_qr_state_response_with_cookies(&env, &set_cookies) {
+        QrPoll::Ok { pkey, profile } => {
+            assert_eq!(pkey, "FROM_SET_COOKIE_123");
+            assert_eq!(profile["nickname"], "abc");
+        }
+        other => panic!("expected Ok from Set-Cookie, got {:?}", other),
+    }
+}
+
+#[test]
+fn extract_query_param_reads_app_from_qr_url() {
+    assert_eq!(xiaoheihe_search::auth::extract_query_param("https://api.xiaoheihe.cn/account/qr_login/?qr=abc&app=heybox_chat", "app").as_deref(), Some("heybox_chat"));
+    assert_eq!(xiaoheihe_search::auth::extract_query_param("https://api.xiaoheihe.cn/account/qr_login/?qr=abc", "app"), None);
+}
+
