@@ -479,6 +479,57 @@ fn main() -> ExitCode {
             Command::Comment { .. } | Command::Like { .. } | Command::Fav { .. } | Command::LikeComment { .. } => run_write_cmd(&cmd).await,
             Command::Upload { .. } => run_upload_cmd(&cmd).await,
             Command::Limits { json } => run_limits_cmd(json).await,
+            Command::Games { offset, limit, json } => {
+                let home = home_path();
+                let jar = xhh_cli::cookie::load_store(&home);
+                if jar.get("user_pkey").map(|s| !s.is_empty()).unwrap_or(false) == false {
+                    return write_json_err("未登录，请先运行 xhh-cli login qr 完成登录", 1, json, "");
+                }
+                let client = Client::with_local_cookie_header(&home);
+                match xhh_cli::games::owned_games(&client, offset, limit).await {
+                    Ok(list) => {
+                        if json { println!("{}", serde_json::to_string(&list).unwrap_or_default()); }
+                        else {
+                            for (i, g) in list.iter().take(human_limit(list.len())).enumerate() {
+                                println!("{}. {} (appid={}) 游戏时长 {}", i + 1 + offset as usize, g.name, g.appid, g.play_time.map(|t| format!("{:.1}h", t as f64 / 3600.0)).unwrap_or_else(|| "未知".into()));
+                            }
+                            if let Some(note) = truncate_note(human_limit(list.len()), list.len(), "") {
+                                if !note.trim().is_empty() { println!("{}", note); }
+                            }
+                            if list.is_empty() { println!("游戏库为空或未返回游戏列表"); }
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => client_err_exit(e, json),
+                }
+            }
+            Command::Review { appid, limit, offset, json } => {
+                let client = Client::with_local_cookie_header(&home_path());
+                match xhh_cli::games::game_reviews(&client, &appid, offset, limit).await {
+                    Ok(list) => {
+                        if json { println!("{}", serde_json::to_string(&list).unwrap_or_default()); }
+                        else {
+                            for (i, r) in list.iter().take(human_limit(list.len())).enumerate() {
+                                println!("{}. [{}分] {} ({}): {} (赞 {})", i + 1 + offset as usize, r.score.map(|s| s.to_string()).unwrap_or_else(|| "?".into()), r.author, format_time(r.create_at), r.text, r.up);
+                            }
+                            if list.is_empty() { println!("暂无评测"); }
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => client_err_exit(e, json),
+                }
+            }
+            Command::GameDetail { appid, json } => {
+                let client = Client::with_local_cookie_header(&home_path());
+                match xhh_cli::games::game_detail(&client, &appid).await {
+                    Ok(d) => {
+                        if json { println!("{}", serde_json::to_string(&d).unwrap_or_default()); }
+                        else { println!("{}", serde_json::to_string_pretty(&d).unwrap_or_default()); }
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => client_err_exit(e, json),
+                }
+            }
             Command::Post { .. } => run_post_cmd(&cmd).await,
             Command::Vote { .. } | Command::Coin { .. } => run_vote_coin_cmd(&cmd).await,
             Command::Logout { all, json } => {

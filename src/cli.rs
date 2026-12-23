@@ -11,6 +11,9 @@ pub enum Command {
     Vote { link_id: String, options: String, yes: bool, json: bool },
     Coin { link_id: String, undo: bool, yes: bool, json: bool },
     Limits { json: bool },
+    Games { offset: u32, limit: u32, json: bool },
+    Review { appid: String, limit: u32, offset: u32, json: bool },
+    GameDetail { appid: String, json: bool },
     Post { title: String, text: String, topics: Vec<String>, imgs: Vec<std::path::PathBuf>, yes: bool, json: bool },
     Upload { paths: Vec<std::path::PathBuf>, yes: bool, json: bool },
     Search {
@@ -255,6 +258,76 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
         _ => {}
     }
     match args[0].as_str() {
+        "games" => {
+            let mut limit: u32 = 20;
+            let mut offset: u32 = 0;
+            let mut json = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--limit" => { i += 1; limit = parse_u32("--limit", args.get(i))?; }
+                    "--offset" => { i += 1; offset = parse_u32("--offset", args.get(i))?; }
+                    "--json" => json = true,
+                    other => return Err(err(&format!("未知参数 {}", other))),
+                }
+                i += 1;
+            }
+            Ok(Command::Games { offset, limit: limit.min(50), json })
+        }
+        "review" => {
+            let mut pos_appid: Option<String> = None;
+            let mut flag_appid: Option<String> = None;
+            let mut limit: u32 = 20;
+            let mut offset: u32 = 0;
+            let mut json = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--game" => {
+                        i += 1;
+                        let v = args.get(i).ok_or_else(|| err("--game 缺少参数值"))?;
+                        if v.starts_with("--") { return Err(err("--game 缺少参数值")); }
+                        flag_appid = Some(v.clone());
+                    }
+                    "--limit" => { i += 1; limit = parse_u32("--limit", args.get(i))?; }
+                    "--offset" => { i += 1; offset = parse_u32("--offset", args.get(i))?; }
+                    "--json" => json = true,
+                    other if other.starts_with("--") => return Err(err(&format!("未知参数 {}", other))),
+                    other => {
+                        if pos_appid.is_none() { pos_appid = Some(other.to_string()); }
+                        else { return Err(err(&format!("多余参数 {}", other))); }
+                    }
+                }
+                i += 1;
+            }
+            if pos_appid.is_some() && flag_appid.is_some() {
+                return Err(err("review 的位置参数 appid 与 --game 不能同时传入"));
+            }
+            let appid = pos_appid.or(flag_appid).ok_or_else(|| err("review 需要 <appid> 或 --game <appid>"))?;
+            if appid.is_empty() || !appid.chars().all(|c| c.is_ascii_digit()) {
+                return Err(err(&format!("appid 必须为非空纯数字，收到 {}", appid)));
+            }
+            Ok(Command::Review { appid, limit: limit.min(50), offset, json })
+        }
+        "game-detail" => {
+            let mut appid: Option<String> = None;
+            let mut json = false;
+            for a in &args[1..] {
+                match a.as_str() {
+                    "--json" => json = true,
+                    other if other.starts_with("--") => return Err(err(&format!("未知参数 {}", other))),
+                    other => {
+                        if appid.is_none() { appid = Some(other.to_string()); }
+                        else { return Err(err(&format!("多余参数 {}", other))); }
+                    }
+                }
+            }
+            let appid = appid.ok_or_else(|| err("game-detail 需要 <appid>"))?;
+            if appid.is_empty() || !appid.chars().all(|c| c.is_ascii_digit()) {
+                return Err(err(&format!("appid 必须为非空纯数字，收到 {}", appid)));
+            }
+            Ok(Command::GameDetail { appid, json })
+        }
         "search" => {
             let mut q: Option<String> = None;
             let mut search_type = "link".to_string();
