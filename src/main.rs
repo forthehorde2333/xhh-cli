@@ -584,7 +584,8 @@ fn main() -> ExitCode {
             Command::Check => {
                 let home = store::xhh_home();
                 println!("[xhh-cli] check OK");
-                println!("XHH_HOME = {}", home.display());
+                println!("XHH_HOME (登录凭据目录) = {}", home.display());
+                println!("XHH_OUTPUT_DIR (结果落盘目录) = {}", store::xhh_output_dir().display());
                 ExitCode::SUCCESS
             }
             Command::Search { q, search_type, limit, offset, sort_filter, time_range, json, with_comments, comment_top } => {
@@ -700,7 +701,7 @@ fn main() -> ExitCode {
                         }
                         // 落盘到 $XHH_HOME/read-<lid>-<时间戳>/post.json
                         let ts = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
-                        let dir = home_path().join(format!("read-{}-{}", lid, ts));
+                        let dir = store::xhh_output_dir().join(format!("read-{}-{}", lid, ts));
                         let save_res = std::fs::create_dir_all(&dir).and_then(|_| {
                             let mut val = serde_json::to_value(&pc).unwrap_or_default();
                             val["comments"] = comments_val.clone();

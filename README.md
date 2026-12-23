@@ -9,7 +9,7 @@
 - 匿名可用：不登录就能搜帖子、游戏、用户和综合结果，也能看评论树。
 - 写操作安全闸：不带 `--yes` 只打印预览，不发任何写请求；带 `--yes` 才真正提交。
 - 单文件：一个 `xhh-cli.exe`，不下载浏览器；仅在补风控 cookie 时按需调用本机已有的 Edge / Chrome headless。
-- 落盘：每次搜索/评论调用都在 `XHH_HOME` 下新建一个目录，保存 `results.json` / `list.md`（或 `comments.json`）。
+- 落盘：每次搜索/评论调用都在结果目录（默认 `D:\xhh-cli-output`，可用环境变量 `XHH_OUTPUT_DIR` 修改；无 D 盘时存 `XHH_HOME/output`）下新建目录，登录 Cookie 仍保存在 `XHH_HOME`，保存 `results.json` / `list.md`（或 `comments.json`）。
 - 正文与游戏信息一站查清：`read` 读取帖子完整正文，`search --with-comments` 跨帖汇总热门评论，`games` / `review` / `game-detail` 查游戏库与评测。
 - Markdown 富文本发帖：`md-render` 本地预览，`post --md-file` 内嵌本地图片在 `--yes` 时自动上传图床并替换 URL。
 - 内置 MCP Server（`xhh-cli mcp`）：默认暴露 8 个只读工具；写工具只预览绝不通过 MCP 实发，支持风控熔断。
@@ -84,7 +84,8 @@ xhh-cli search "艾尔登法环" --type link --limit 5 --json
 
 | 变量 | 作用 | 默认 |
 |---|---|---|
-| `XHH_HOME` | 落盘与凭据根目录 | `~/.xhh-cli` |
+| `XHH_HOME` | 登录凭据根目录（显式设置时结果也默认落在这里） | `~/.xhh-cli` |
+| `XHH_OUTPUT_DIR` | 搜索结果/评论/正文落盘目录（优先级最高） | 普通场景默认 `D:\xhh-cli-output`（无 D 盘时存 `XHH_HOME`） |
 | `XHH_BROWSER_PATH` | `login token` 指定的 Chrome/Edge 可执行文件路径 | 自动查找本机 Chrome/Edge |
 
 ### 登录与双 cookie
@@ -147,7 +148,7 @@ $XHH_HOME/comments-<link_id>-<YYYYMMDD-HHMMSS>/
 ## 扩展命令（A/B/C/D）与风控保护
 
 ### 只读查询（无需 `--yes`，部分需登录）
-- **`read <link_id或帖子URL> [--with-comments] [--comment-top N]`**：读取帖子正文与图片/视频列表（走 `/bbs/app/link/tree`，支持 ID 或分享 URL），输出标题、作者、userid、正文、图片、视频、点赞/评论/阅读量、分享链接等字段并自动落盘到 `$XHH_HOME/read-<link_id>-<时间戳>/post.json`；加 `--with-comments` 会附带热门评论摘要。触发风控退出码 5。
+- **`read <link_id或帖子URL> [--with-comments] [--comment-top N]`**：读取帖子正文与图片/视频列表（走 `/bbs/app/link/tree`，支持 ID 或分享 URL），输出标题、作者、userid、正文、图片、视频、点赞/评论/阅读量、分享链接等字段并自动落盘到结果目录（默认 `D:\xhh-cli-output`）下 `read-<link_id>-<时间戳>/post.json`；加 `--with-comments` 会附带热门评论摘要。触发风控退出码 5。
 - **`search "<关键词>" --with-comments [--comment-top N]`**：搜完帖子自动串行拉取每条帖子的热门评论摘要；登录态最多拉前 5 帖，匿名态最多 3 帖并打印风控警告。拉取间隔遵循节流器，非风控失败写入该帖的 `comments_error` 继续；**一旦遇到退出码 5（验证码）或 6（限频）立即停止**，已抓到的部分结果在 `--json` 下带 `partial: true` 输出并退出 5/6。
 - **`games [--offset N] [--limit N]`**：读取**本人登录账号**游戏库（需已登录含 `user_pkey`，未登录退出码 1 且不发网络请求）。
 - **`review <appid>`**（或 `review --game <appid>`）：读取指定游戏的玩家评测列表（只读，无需 `--yes`）。
