@@ -56,7 +56,7 @@ fn build_query_with_heybox(endpoint: &str, params: &[(&str, String)], ts: u64, n
         ("x_os_type", "Windows"),
         ("device_info", "Chrome"),
         ("x_app", "heybox_chat"),
-        ("version", "999.0.4"),
+        ("version", "999.0.3"),
         ("web_version", "1.0.0"),
         ("chat_os_type", "web"),
         ("chat_version", "1.24.4"),

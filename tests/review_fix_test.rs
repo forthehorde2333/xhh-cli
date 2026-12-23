@@ -118,11 +118,11 @@ fn i4_qr_poll_show_captcha_is_err_not_cancelled() {
 }
 
 #[test]
-fn i5_client_uses_version_999_0_4_and_chrome_141_ua() {
+fn i5_client_keeps_server_accepted_version_999_0_3_and_chrome_141_ua() {
     assert_eq!(xiaoheihe_search::client::UA_VERSION_CHECK.len() > 0, true);
     assert!(xiaoheihe_search::client::USER_AGENT.contains("Chrome/141"), "{}", xiaoheihe_search::client::USER_AGENT);
     let q = xiaoheihe_search::client::build_query("/a", &[], 1700000000, "NONCE");
-    assert!(q.contains("version=999.0.4"), "{}", q);
+    assert!(q.contains("version=999.0.3"), "{}", q);
 }
 
 #[test]

@@ -8,7 +8,7 @@ fn build_query_contains_public_params_and_signature() {
     assert!(qs.contains("_time=1699999999"), "{}", qs);
     assert!(qs.contains("nonce=ABC123"), "{}", qs);
     assert!(qs.contains("client_type=heybox_chat"), "{}", qs);
-    assert!(qs.contains("version=999.0.4"), "{}", qs);
+    assert!(qs.contains("version=999.0.3"), "{}", qs);
     assert!(qs.contains("build=783"), "{}", qs);
     assert!(qs.contains("x_app=heybox_chat"), "{}", qs);
     assert!(qs.contains("imei=58dcf9f48bba35a0"), "{}", qs);
