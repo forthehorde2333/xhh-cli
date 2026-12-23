@@ -243,7 +243,12 @@ pub fn parse_post_content(link: &serde_json::Value, link_id: &str) -> PostConten
     let kind = if video.is_some() { "video".to_string() }
         else if !images.is_empty() { "image".to_string() }
         else { "text".to_string() };
-    let text = text_parts.into_iter().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join("\n");
+    let mut text = text_parts.into_iter().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join("\n");
+    if text.trim().is_empty() {
+        if let Some(desc) = link.get("description").and_then(|v| v.as_str()).map(|s| html_to_plain_text(s)).filter(|s| !s.trim().is_empty()) {
+            text = format!("{}\n\n（提示：该帖子类型未下发完整正文 text，以上为摘要，完整内容可见 share_url）", desc);
+        }
+    }
     let ts = link.get("create_at").and_then(|v| v.as_i64()).unwrap_or(0);
     let create_at = if ts > 0 {
         chrono::DateTime::from_timestamp(ts, 0).map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
@@ -252,9 +257,9 @@ pub fn parse_post_content(link: &serde_json::Value, link_id: &str) -> PostConten
     let author = link.get("user").and_then(|u| u.get("username")).and_then(|v| v.as_str()).or_else(|| link.get("username").and_then(|v| v.as_str())).unwrap_or("").to_string();
     let userid = link.get("userid").map(|v| match v { serde_json::Value::String(s) => s.clone(), serde_json::Value::Number(n) => n.to_string(), _ => String::new() }).or_else(|| link.get("user").and_then(|u| u.get("userid")).map(|v| v.to_string().trim_matches('"').to_string())).unwrap_or_default();
     let share_url = link.get("share_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let view_num = link.get("view_num").and_then(|v| v.as_i64()).unwrap_or(0);
+    let view_num = link.get("view_num").and_then(|v| v.as_i64()).or_else(|| link.get("click").and_then(|v| v.as_i64())).unwrap_or(0);
     let comment_num = link.get("comment_num").and_then(|v| v.as_i64()).unwrap_or(0);
-    let like_num = link.get("up").or_else(|| link.get("like_num")).and_then(|v| v.as_i64()).unwrap_or(0);
+    let like_num = link.get("link_award_num").and_then(|v| v.as_i64()).or_else(|| link.get("like_num").and_then(|v| v.as_i64())).or_else(|| link.get("up").and_then(|v| v.as_i64())).unwrap_or(0);
     PostContent { link_id: link_id.to_string(), title, author, userid, kind, text, images, video, create_at, view_num, comment_num, like_num, share_url }
 }
 
