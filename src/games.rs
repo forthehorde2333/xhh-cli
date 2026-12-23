@@ -25,6 +25,11 @@ pub struct GameReview {
 pub struct GameDetailSummary {
     pub name: Option<String>,
     pub steam_appid: Option<String>,
+    pub price: Option<String>,
+    pub lowest_price: Option<String>,
+    pub developer: Option<String>,
+    pub release_date: Option<String>,
+    pub comment_stats: Option<serde_json::Value>,
     pub raw: serde_json::Value,
 }
 
@@ -106,7 +111,25 @@ pub fn parse_game_detail(value: &serde_json::Value) -> GameDetailSummary {
     let inner = value.get("result").filter(|r| r.is_object()).unwrap_or(value);
     let name = inner.get("name").and_then(|v| v.as_str()).map(|s| s.to_string());
     let steam_appid = scalar_to_string(inner.get("steam_appid")).or_else(|| scalar_to_string(inner.get("appid")));
-    GameDetailSummary { name, steam_appid, raw: inner.clone() }
+    let find_price = inner.get("price").and_then(|p| p.get("current").or_else(|| p.get("price"))).and_then(|v| v.as_str()).map(|s| s.to_string());
+    let low = inner.get("price").and_then(|p| p.get("lowest_price").or_else(|| p.get("lowest_price_str"))).and_then(|v| v.as_str()).map(|s| s.to_string())
+        .or_else(|| inner.get("lowest_price").and_then(|v| v.as_str()).map(|s| s.to_string()));
+    let mut dev = None;
+    let mut rel = None;
+    if let Some(arr) = inner.get("menu_v2").and_then(|v| v.as_array()) {
+        for it in arr {
+            if let Some(o) = it.as_object() {
+                let label = o.get("key").or_else(|| o.get("label")).or_else(|| o.get("title")).and_then(|v| v.as_str()).unwrap_or("");
+                let val = o.get("value").and_then(|v| v.as_str()).map(|s| s.to_string()).unwrap_or_default();
+                if label.contains("开发商") || label.contains("开发") { if dev.is_none() { dev = Some(val.clone()); } }
+                if label.contains("发行") || label.contains("发售") { if rel.is_none() { rel = Some(val.clone()); } }
+            } else if let Some(s) = it.as_str() {
+                if dev.is_none() { dev = Some(s.to_string()); }
+            }
+        }
+    }
+    let comment_stats = inner.get("comment_stats").cloned().or_else(|| inner.get("score").and_then(|s| s.get("comment_stats")).cloned());
+    GameDetailSummary { name, steam_appid, price: find_price.or_else(|| inner.get("price_str").and_then(|v| v.as_str()).map(|s| s.to_string())), lowest_price: low, developer: dev, release_date: rel, comment_stats, raw: inner.clone() }
 }
 
 pub async fn owned_games(client: &Client, offset: u32, limit: u32) -> Result<Vec<OwnedGame>, ClientError> {

@@ -67,9 +67,8 @@ pub fn html_to_plain_text(s: &str) -> String {
             out.push(ch);
         }
     }
-    // 反转义常用实体
-    let cleaned = out.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ");
-    cleaned.lines().map(|l| l.trim()).collect::<Vec<_>>().join("\n").trim().to_string()
+    let cleaned = strip_html_basic(&out.replace('\n', "\u{0}")).replace("\u{0}", "\n");
+    cleaned.split('\n').map(|l| l.trim()).collect::<Vec<_>>().join("\n").trim().to_string()
 }
 
 use serde::Serialize;
@@ -85,11 +84,17 @@ pub struct PostImage {
 pub struct PostContent {
     pub link_id: String,
     pub title: String,
+    pub author: String,
+    pub userid: String,
     pub kind: String,
     pub text: String,
     pub images: Vec<PostImage>,
     pub video: Option<serde_json::Value>,
     pub create_at: String,
+    pub view_num: i64,
+    pub comment_num: i64,
+    pub like_num: i64,
+    pub share_url: String,
 }
 
 pub fn extract_link_id(input: &str) -> Result<String, String> {
@@ -99,12 +104,6 @@ pub fn extract_link_id(input: &str) -> Result<String, String> {
         return Ok(s.to_string());
     }
     // URL 形态：https://www.xiaoheihe.cn/app/bbs/link/12345?from=...
-    for seg in s.split('/') {
-        let digits: String = seg.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if !digits.is_empty() && seg.contains(digits.as_str()) && seg.ends_with(&digits) {
-            if seg == digits { continue; } // 裸数字段由上面纯数字分支处理或放最后检查
-        }
-    }
     // 从 URL path 提取：找 /link/ 后面的数字
     if let Some(pos) = s.find("/link/") {
         let tail = &s[pos + 6..];
@@ -202,19 +201,25 @@ pub fn parse_post_content(link: &serde_json::Value, link_id: &str) -> PostConten
         }
     }
 
-    // 兜底 imgs
-    if let Some(imgs) = link.get("imgs") {
-        match imgs {
-            serde_json::Value::Array(arr) => {
-                for it in arr {
-                    if let Some(u) = it.as_str() { add_image(u.to_string(), None, None); }
-                    else if let Some(u) = it.get("url").and_then(|v| v.as_str()) { add_image(u.to_string(), None, None); }
+    // 兜底 imgs（仅 images 为空时追加，见 spec 3.1 第 4 条）
+    drop(add_image);
+    if images.is_empty() {
+        let mut push_fb = |u: String| {
+            if !images.iter().any(|im| im.url == u) { images.push(PostImage { url: u, width: None, height: None }); }
+        };
+        if let Some(imgs) = link.get("imgs") {
+            match imgs {
+                serde_json::Value::Array(arr) => {
+                    for it in arr {
+                        if let Some(u) = it.as_str() { push_fb(u.to_string()); }
+                        else if let Some(u) = it.get("url").and_then(|v| v.as_str()) { push_fb(u.to_string()); }
+                    }
                 }
+                serde_json::Value::String(s) => {
+                    for u in s.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()) { push_fb(u.to_string()); }
+                }
+                _ => {}
             }
-            serde_json::Value::String(s) => {
-                for u in s.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()) { add_image(u.to_string(), None, None); }
-            }
-            _ => {}
         }
     }
 
@@ -234,7 +239,13 @@ pub fn parse_post_content(link: &serde_json::Value, link_id: &str) -> PostConten
         chrono::DateTime::from_timestamp(ts, 0).map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
     } else { String::new() };
 
-    PostContent { link_id: link_id.to_string(), title, kind, text, images, video, create_at }
+    let author = link.get("user").and_then(|u| u.get("username")).and_then(|v| v.as_str()).or_else(|| link.get("username").and_then(|v| v.as_str())).unwrap_or("").to_string();
+    let userid = link.get("userid").map(|v| match v { serde_json::Value::String(s) => s.clone(), serde_json::Value::Number(n) => n.to_string(), _ => String::new() }).or_else(|| link.get("user").and_then(|u| u.get("userid")).map(|v| v.to_string().trim_matches('"').to_string())).unwrap_or_default();
+    let share_url = link.get("share_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let view_num = link.get("view_num").and_then(|v| v.as_i64()).unwrap_or(0);
+    let comment_num = link.get("comment_num").and_then(|v| v.as_i64()).unwrap_or(0);
+    let like_num = link.get("up").or_else(|| link.get("like_num")).and_then(|v| v.as_i64()).unwrap_or(0);
+    PostContent { link_id: link_id.to_string(), title, author, userid, kind, text, images, video, create_at, view_num, comment_num, like_num, share_url }
 }
 
 fn video_url_from(v: &serde_json::Value) -> Option<String> {

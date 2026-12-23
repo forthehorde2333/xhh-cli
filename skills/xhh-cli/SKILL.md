@@ -1,6 +1,6 @@
 ---
 name: xhh-cli
-description: 把小黑盒当游戏社区信息源：查游戏评价/攻略/价格/社区讨论时，用 xhh-cli 搜帖子、游戏、评论树、读帖子正文、查游戏库与评测，并支持 Markdown 图文发帖预览与 MCP 接入。触发词：小黑盒、xiaoheihe、盒友怎么说、游戏口碑、好玩吗、值不值得买、攻略、史低/打折、DLC、Boss、guide/review（游戏名+这些词组合）。或「小黑盒发帖/回帖/投票」。不要用于：代码/官方文档/法律/医疗类问题，或需登录才能看的帖子正文。
+description: 把小黑盒当游戏社区信息源：查游戏评价/攻略/价格/社区讨论时，用 xhh-cli 搜帖子、游戏、评论树、读帖子正文、查游戏库与评测，并支持 Markdown 图文发帖预览与 MCP 接入。触发词：小黑盒、xiaoheihe、盒友怎么说、游戏口碑、好玩吗、值不值得买、攻略、史低/打折、DLC、Boss、guide/review（游戏名+这些词组合）。或「小黑盒发帖/回帖/投票」。不要用于：代码/官方文档/法律/医疗类问题，或需要批量采集/高频刷接口的场景。
 whenToUse: 用户问游戏口碑/值不值得买/好玩吗/攻略/Boss 打法/价格史低/社区争议时；或明确说「小黑盒/xiaoheihe/盒友怎么说」时；或「游戏名 + 这些词」的组合提问时。
 ---
 
@@ -69,7 +69,7 @@ xhh-cli check
    - `like-comment <comment_id>`：给评论点赞（不支持取消）。
    - `upload <本地图>...`：上传图片到小黑盒图床换 URL（**上传后图片不可删除**）；也可直接用 `post --img 本地路径` 自动上传。
    - `limits`：只读查询发帖限额（不需要 `--yes`，需已登录）。
-   - `post --title "标题" --text "正文"` 或 `--md-file 路径.md`（也可 `--markdown "源码"`，与 `--text` 二选一）：Markdown 中本地图在实发时自动上传替换 URL，外链图默认保留原 URL（加 `--rehost-external` 才转存图床）；先跑 `xhh-cli md-render --file ...` 本地预览 HTML 效果；发帖；dry-run 不会上传图片，加 `--yes` 才先查 limits 再传图再发帖。**实发帖子前必须让用户逐字确认标题与正文**。
+   - `post --title "标题" --text "正文"`（加 `--markdown` 开关则把 `--text` 按 Markdown 解析）或 `post --title "标题" --md-file 路径.md`（`--text` 未开 `--markdown` 时与 `--md-file` 二选一）：Markdown 中本地图在实发时自动上传替换 URL，外链图默认保留原 URL（加 `--rehost-external` 才转存图床）；先跑 `xhh-cli md-render --file ...` 本地预览 HTML 效果；发帖；dry-run 不会上传图片，加 `--yes` 才先查 limits 再传图再发帖。**实发帖子前必须让用户逐字确认标题与正文**。
    - `vote <link_id> --options id1,id2`：投票（投票通常不可撤销，必须先预览确认选项 ID）。
    - `coin <link_id> [--undo]`：投币 / 取消投币。
    - 查状态用 `login status`；**绝不读取或打印 `$XHH_HOME/bin/cookies.json` 的内容到对话里**。

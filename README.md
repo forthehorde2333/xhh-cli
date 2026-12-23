@@ -143,7 +143,7 @@ $XHH_HOME/comments-<link_id>-<YYYYMMDD-HHMMSS>/
 ## 扩展命令（A/B/C/D）与风控保护
 
 ### 只读查询（无需 `--yes`，部分需登录）
-- **`read <link_id或帖子URL>`**：读取帖子正文与图片/视频列表（走 `/bbs/app/link/tree`，支持 ID 或 `https://www.xiaoheihe.cn/app/bbs/link/<id>` 分享链接），输出正文文本、图片 URL、视频信息、本地时区时间，自动落盘。触发风控退出码 5。
+- **`read <link_id或帖子URL> [--with-comments] [--comment-top N]`**：读取帖子正文与图片/视频列表（走 `/bbs/app/link/tree`，支持 ID 或分享 URL），输出标题、作者、userid、正文、图片、视频、点赞/评论/阅读量、分享链接等字段并自动落盘到 `$XHH_HOME/read-<link_id>-<时间戳>/post.json`；加 `--with-comments` 会附带热门评论摘要。触发风控退出码 5。
 - **`search "<关键词>" --with-comments [--comment-top N]`**：搜完帖子自动串行拉取每条帖子的热门评论摘要；登录态最多拉前 5 帖，匿名态最多 3 帖并打印风控警告。拉取间隔遵循节流器，非风控失败写入该帖的 `comments_error` 继续；**一旦遇到退出码 5（验证码）或 6（限频）立即停止**，已抓到的部分结果在 `--json` 下带 `partial: true` 输出并退出 5/6。
 - **`games [--offset N] [--limit N]`**：读取**本人登录账号**游戏库（需已登录含 `user_pkey`，未登录退出码 1 且不发网络请求）。
 - **`review <appid>`**（或 `review --game <appid>`）：读取指定游戏的玩家评测列表（只读，无需 `--yes`）。
@@ -151,8 +151,8 @@ $XHH_HOME/comments-<link_id>-<YYYYMMDD-HHMMSS>/
 
 ### Markdown 富文本发帖（默认仍是纯文本发帖）
 - **`md-render --file a.md [--json]`**：纯本地把 Markdown 渲染成 HTML 和图片清单，**零网络、不登录、不上传图片**，用于发帖前预览效果。
-- **`post --title "标题" (--text "纯文本" | --md-file a.md | --markdown "md源码") [--img 额外本地图]... [--rehost-external] [--yes]`**：
-  - `--text` 与 `--md-file`/`--markdown` **二选一**（同时给或都不给退出码 2）。不带 markdown 参数时原纯文本 `post` 行为 100% 不变。
+- **`post --title "标题" --text "正文" [--markdown] [--img ...]` 或 `post --title "标题" --md-file a.md [--img ...]`**：
+  - `--md-file a.md` 从 Markdown 文件读正文；`--markdown` 是布尔开关，表示把 `--text` 的内容按 Markdown 解析（如 `post --title "T" --text "含 ![a](x.png) 的正文" --markdown`）。**`--text`（未加 `--markdown`）与 `--md-file` 二选一，同时给或都不给退出码 2**。不加 `--markdown`/`--md-file` 时原纯文本 `post` 行为 100% 不变。
   - 本地 Markdown 图片（相对路径/绝对路径）在 **加 `--yes` 实发时**自动上传小黑盒图床并替换为图床 URL；代码块（``` 围栏）内的 `![...](...)` **不会**被误识别为图片。
   - 外链图片（`http(s)://...`）默认保留原 URL 嵌入；加 `--rehost-external`（仅实发时生效）才会转存到小黑盒图床。
   - 仅支持受限 Markdown（标题、段落、粗体/斜体、链接、图片、列表、引用、代码块、分割线），内联 HTML 会被转义防注入。
@@ -172,7 +172,7 @@ $XHH_HOME/comments-<link_id>-<YYYYMMDD-HHMMSS>/
 ## 已知边界
 
 - **匿名可用**：搜索和评论不需要登录；帖子完整正文接口 `/bbs/app/api/share/data` 需要 `x_xhh_tokenid`（登录态），本工具不覆盖。
-- **详情不覆盖**：`/bbs/web/link/detail` 返回「请使用 APP 查看」，本工具只取搜索结果里的标题/摘要/作者/图片列表。
+- **帖子详情接口**：网页版 `/bbs/web/link/detail` 返回「请使用 APP 查看」，正文读取请用 `read`（走 `link/tree`）。
 - **视频**：`read` 会输出帖子附带的视频信息字段，不下载/转码视频流。
 - **搜索无结果**：接口可能对无意义词返回模糊匹配结果，此时按有结果处理；真正 0 条时退出码为 4。
 - **字段容错**：接口返回的 `hashtags` 可能是字符串数组或对象数组，`price` 可能是字符串或对象，解析层都做了兼容。

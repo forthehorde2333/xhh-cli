@@ -147,6 +147,11 @@ pub fn load_store(home: &Path) -> CookieJar {
     jar
 }
 
+fn save_store_lock() -> &'static std::sync::Mutex<()> {
+    static L: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    L.get_or_init(|| std::sync::Mutex::new(()))
+}
+
 pub fn save_store(home: &Path, jar: &CookieJar, meta: Option<&serde_json::Value>) -> Result<(), String> {
     let dir = home.join("bin");
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建凭据目录失败: {}", e))?;

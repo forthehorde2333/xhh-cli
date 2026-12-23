@@ -146,7 +146,33 @@ impl McpServer {
                 if q.trim().is_empty() { return Ok(("参数 q 不能为空".into(), true)); }
                 let st = if s_arg("search_type").is_empty() { "link" } else { s_arg("search_type") };
                 match api::search(&self.client, q, st, u_arg("limit", 20), u_arg("offset", 0), "", "").await {
-                    Ok(r) => Ok((serde_json::to_string(&r).unwrap_or_default(), false)),
+                    Ok(mut r) => {
+                        if a.get("with_comments").and_then(|v| v.as_bool()).unwrap_or(false) {
+                            if st != "link" { return Ok(("--with-comments 仅支持 search_type=link".into(), true)); }
+                            let top_n = 3usize;
+                            for it in r.items.iter_mut().take(3) {
+                                if it.linkid <= 0 { continue; }
+                                match api::comments(&self.client, &it.linkid.to_string(), 1, top_n as u32, "hot").await {
+                                    Ok(cr) => {
+                                        it.top_comments = cr.comments.into_iter().take(top_n).collect();
+                                    }
+                                    Err(e) if e.exit_code() == 5 || e.exit_code() == 6 => {
+                                        it.comments_error = Some(e.to_string());
+                                        r.partial = Some(true);
+                                        let code = e.exit_code();
+                                        let msg = e.to_string();
+                                        if code == 5 || code == 6 { self.trip_circuit(); }
+                                        let _ = msg;
+                                        return Ok((serde_json::to_string(&json!({"partial": true, "exit_code": code, "results": r})).unwrap_or_default(), true));
+                                    }
+                                    Err(e) => {
+                                        it.comments_error = Some(e.to_string());
+                                    }
+                                }
+                            }
+                        }
+                        Ok((serde_json::to_string(&r).unwrap_or_default(), false))
+                    }
                     Err(e) => self.err_client(e),
                 }
             }

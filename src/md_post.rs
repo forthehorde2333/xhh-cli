@@ -40,14 +40,21 @@ pub fn validate_local_image_bytes(path: &Path, size_opt: Option<u64>) -> Result<
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
-        "bmp" => "image/bmp",
-        _ => return Err(format!("不支持的图片扩展名（仅支持 png/jpg/jpeg/gif/webp/bmp）: {}", path.display())),
+        _ => return Err(format!("不支持的图片扩展名（仅支持 jpg/jpeg/png/gif/webp）: {}", path.display())),
     };
     let size = size_opt.ok_or_else(|| format!("图片文件不存在或无法读取: {}", path.display()))?;
     if size == 0 { return Err(format!("图片文件为空（0 字节）: {}", path.display())); }
     if size > 20 * 1024 * 1024 { return Err(format!("图片超过 20MB 上限: {}", path.display())); }
     let bytes = std::fs::read(path).map_err(|e| format!("读取图片失败 {}: {}", path.display(), e))?;
     if bytes.is_empty() { return Err(format!("图片文件为空: {}", path.display())); }
+    let magic_ok = match mime {
+        "image/png" => bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+        "image/jpeg" => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "image/webp" => bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        _ => false,
+    };
+    if !magic_ok { return Err(format!("文件内容不是有效的 {} 图片: {}", mime, path.display())); }
     let (w, h) = crate::write_api::image_dimensions(&bytes);
     Ok((bytes, mime.to_string(), w, h))
 }
@@ -318,4 +325,34 @@ pub fn build_markdown_post_form(
         ("original".to_string(), "1".to_string()),
         ("declaration".to_string(), "0".to_string()),
     ])
+}
+/// 校验 Markdown 图片目标协议：仅允许 http(s):// 外链、file:// 或无协议头的本地路径（拒绝 ftp:// 等未知协议）
+pub fn validate_markdown_image_urls(md: &str) -> Result<(), String> {
+    let mut in_code_block = false;
+    for line in md.lines() {
+        if line.trim().starts_with("~~~") { in_code_block = !in_code_block; continue; }
+        if in_code_block { continue; }
+        let bytes = line.as_bytes();
+        for (i, &b) in bytes.iter().enumerate() {
+            if b == b']' && i + 1 < bytes.len() && bytes[i + 1] == b'(' {
+                let mut j = i;
+                let mut found_open = false;
+                while j > 0 {
+                    j -= 1;
+                    if bytes[j] == b'[' { found_open = true; break; }
+                }
+                if !found_open || j == 0 || bytes[j - 1] != b'!' { continue; }
+                let rest = &line[i + 2..];
+                let target: String = rest.chars().take_while(|&c| c != ')').collect();
+                let target = target.trim().to_string();
+                if let Some(scheme_pos) = target.find("://") {
+                    let scheme = &target[..scheme_pos];
+                    if scheme != "http" && scheme != "https" && scheme != "file" {
+                        return Err(format!("不支持的图片链接协议 {}://（仅支持 http/https 外链或本地文件路径）: {}", scheme, target));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }

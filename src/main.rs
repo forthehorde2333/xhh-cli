@@ -316,7 +316,7 @@ fn print_write_result(r: &xhh_cli::write_api::WriteResult, json: bool) {
         return;
     }
     if r.dry_run {
-        println!("[预览 dry_run: true] 动作 {} —— 未发送任何写请求（加 --yes 才会真正执行）", r.action);
+        println!("[预览 dry_run: true] 动作 {} —— {}（{}）", r.action, r.msg, "加 --yes 才会真正执行");
         if let Some(lid) = &r.link_id { println!("  目标帖子 link_id: {}", lid); }
         if let Some(cid) = &r.comment_id { println!("  目标评论 comment_id: {}", cid); }
         let fields: Vec<(String, String)> = r.preview.as_array().map(|arr| {
@@ -370,6 +370,18 @@ fn client_err_exit(e: xhh_cli::client::ClientError, json: bool) -> ExitCode {
     ExitCode::from(code as u8)
 }
 
+
+
+fn low_quality_hint(text: &str) -> Option<&'static str> {
+    let trimmed: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if trimmed.chars().count() > 20 {
+        let distinct: std::collections::HashSet<char> = trimmed.chars().collect();
+        if distinct.len() <= 2 {
+            return Some("提示：内容重复度较高，频繁发送低质内容易触发社区治理，请确认");
+        }
+    }
+    None
+}
 
 fn write_interval_env() -> u64 {
     xhh_cli::throttle::write_interval_secs(std::env::var("XHH_WRITE_INTERVAL_SECS").ok().as_deref())
@@ -428,7 +440,8 @@ async fn run_write_cmd(cmd: &Command) -> ExitCode {
     let preview_pairs: Vec<serde_json::Value> = form.iter().map(|(k, v)| serde_json::json!([k, v])).collect();
     let preview_val = serde_json::Value::Array(preview_pairs);
     if !yes {
-        let msg = format!("{} 预览：加 --yes 才会发送", action);
+        let f3_note = low_quality_hint(&form.iter().find(|(k, _)| k == "text").map(|(_, v)| v.as_str()).unwrap_or("")).map(|s| format!("（{}）", s)).unwrap_or_default();
+        let msg = format!("{} 预览：加 --yes 才会发送{}", action, f3_note);
         print_write_result(&w::WriteResult { action: action.into(), dry_run: true, ok: true, link_id: link_id_opt.clone(), comment_id: comment_id_opt.clone(), preview: preview_val, msg }, json);
         return ExitCode::SUCCESS;
     }
@@ -493,7 +506,7 @@ fn main() -> ExitCode {
                             for (i, g) in list.iter().take(human_limit(list.len())).enumerate() {
                                 println!("{}. {} (appid={}) 游戏时长 {}", i + 1 + offset as usize, g.name, g.appid, g.play_time.map(|t| format!("{:.1}h", t as f64 / 3600.0)).unwrap_or_else(|| "未知".into()));
                             }
-                            if let Some(note) = truncate_note(human_limit(list.len()), list.len(), "") {
+                            if let Some(note) = truncate_note(human_limit(list.len()), list.len(), &format!("xhh-cli games --offset {}", offset + limit)) {
                                 if !note.trim().is_empty() { println!("{}", note); }
                             }
                             if list.is_empty() { println!("游戏库为空或未返回游戏列表"); }
@@ -573,6 +586,9 @@ fn main() -> ExitCode {
             Command::Search { q, search_type, limit, offset, sort_filter, time_range, json, with_comments, comment_top } => {
                 let home = home_path();
                 let client = Client::with_local_cookie_header(&home);
+                if with_comments && search_type != "link" {
+                    return write_json_err(&format!("--with-comments 仅支持 --type link（帖子搜索），当前类型为 {}", search_type), 2, json, "");
+                }
                 match api::search(&client, &q, &search_type, limit, offset, &sort_filter, &time_range).await {
                     Err(e) => {
                         if json { println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()})); }
@@ -612,6 +628,7 @@ fn main() -> ExitCode {
                                             let dir = store::save_search(&r, &q).ok();
                                             if let Some(ref d) = dir { eprintln!("[已落盘部分结果] {}", d.display()); }
                                             print_search_human(&r, std::path::Path::new(""));
+                                            println!("（部分结果 partial: 仅成功拉取前 {} 帖的评论，后续因风控停止）", fetched);
                                         }
                                         eprintln!("拉取第 {} 帖评论触发风控/限流，已停止后续请求: {}", fetched, e);
                                         if !json { eprintln!("已保存部分结果到本地"); }
@@ -636,38 +653,66 @@ fn main() -> ExitCode {
                 }
             }
             Command::Read { link_id, with_comments, comment_top, json } => {
+                let lid = match xhh_cli::post_content::extract_link_id(&link_id) {
+                    Ok(l) => l,
+                    Err(e) => return write_json_err(&e, 2, json, ""),
+                };
                 let client = Client::with_local_cookie_header(&home_path());
-                match xhh_cli::api::fetch_link_tree_value(&client, &link_id, 20).await {
+                match xhh_cli::api::fetch_link_tree_value(&client, &lid, 20).await {
                     Ok(res) => {
                         let link = res.get("link").cloned().unwrap_or(serde_json::Value::Null);
                         if link.is_null() || (link.as_object().map(|o| o.is_empty()).unwrap_or(false)) {
                             return write_json_err("帖子不存在或已被删除", 1, json, "");
                         }
-                        let pc = xhh_cli::post_content::parse_post_content(&link, &link_id);
-                        if json {
-                            let mut v = serde_json::to_value(&pc).unwrap_or_default();
-                            v["ok"] = serde_json::json!(true);
-                            println!("{}", v);
-                            return ExitCode::SUCCESS;
-                        }
-                        println!("[dir] read 结果（JSON 可加 --json）");
-                        println!("标题: {}", pc.title);
-                        println!("link_id: {} | 类型: {} | 发布时间: {}", pc.link_id, pc.kind, pc.create_at);
-                        if !pc.text.is_empty() { println!("正文:\n{}", pc.text); }
-                        for im in &pc.images { println!("图片: {}", im.url); }
-                        if let Some(v) = &pc.video { println!("视频: {}", v); }
+                        let pc = xhh_cli::post_content::parse_post_content(&link, &lid);
+                        let mut comments_val = serde_json::Value::Null;
                         if with_comments {
-                            match api::comments(&client, &link_id, 1, comment_top.clamp(1, 5), "hot").await {
+                            match api::comments(&client, &lid, 1, comment_top.clamp(1, 5), "hot").await {
                                 Ok(cr) => {
-                                    println!("评论摘要（前 {} 条）:", comment_top.clamp(1, 5));
-                                    for (i, c) in cr.comments.iter().take(comment_top.clamp(1, 5) as usize).enumerate() {
-                                        println!("  {}. {}: {}", i + 1, c.author, c.content);
-                                    }
+                                    let top: Vec<_> = cr.comments.into_iter().take(comment_top.clamp(1, 5) as usize).collect();
+                                    comments_val = serde_json::to_value(&top).unwrap_or(serde_json::Value::Array(vec![]));
                                 }
-                                Err(e) => eprintln!("拉取评论失败: {}（退出码 {}）", e, e.exit_code()),
+                                Err(e) => {
+                                    let code = e.exit_code();
+                                    if code == 5 || code == 6 { return client_err_exit(e, json); }
+                                    eprintln!("拉取评论失败: {}", e);
+                                }
                             }
                         }
-                        ExitCode::SUCCESS
+                        // 落盘到 $XHH_HOME/read-<lid>-<时间戳>/post.json
+                        let ts = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+                        let dir = home_path().join(format!("read-{}-{}", lid, ts));
+                        let save_res = std::fs::create_dir_all(&dir).and_then(|_| {
+                            let mut val = serde_json::to_value(&pc).unwrap_or_default();
+                            val["comments"] = comments_val.clone();
+                            std::fs::write(dir.join("post.json"), serde_json::to_string_pretty(&val).unwrap_or_default())
+                        });
+                        match save_res {
+                            Err(e) => { eprintln!("落盘失败: {}", e); return ExitCode::from(1); }
+                            Ok(()) => {
+                                if json {
+                                    let mut v = serde_json::to_value(&pc).unwrap_or_default();
+                                    v["ok"] = serde_json::json!(true);
+                                    v["dir"] = serde_json::json!(dir.display().to_string());
+                                    if with_comments { v["comments"] = comments_val; }
+                                    println!("{}", v);
+                                } else {
+                                    println!("[dir] {}", dir.display());
+                                    println!("标题: {}", pc.title);
+                                    println!("作者: {} | link_id: {} | 类型: {} | 阅读 {} · 评 {} · 赞 {} | 发布时间: {}", pc.author, pc.link_id, pc.kind, pc.view_num, pc.comment_num, pc.like_num, pc.create_at);
+                                    if !pc.text.is_empty() { println!("正文:\n{}", pc.text); }
+                                    for im in &pc.images { println!("图片: {}", im.url); }
+                                    if let Some(v) = &pc.video { println!("视频: {}", v); }
+                                    if let Some(arr) = comments_val.as_array() {
+                                        println!("热门评论（前 {} 条）:", arr.len());
+                                        for (i, c) in arr.iter().enumerate() {
+                                            println!("  {}. {}: {}", i + 1, c.get("author").and_then(|x| x.as_str()).unwrap_or(""), c.get("content").and_then(|x| x.as_str()).unwrap_or(""));
+                                        }
+                                    }
+                                }
+                                ExitCode::SUCCESS
+                            }
+                        }
                     }
                     Err(e) => client_err_exit(e, json),
                 }
@@ -768,6 +813,7 @@ fn run_md_render_cmd(file: std::path::PathBuf, json: bool) -> ExitCode {
         Ok(c) => c,
         Err(e) => return write_json_err(&format!("读取 Markdown 文件失败 {}: {}", file.display(), e), 2, json, ""),
     };
+    if let Err(e) = md_post::validate_markdown_image_urls(&content) { return write_json_err(&e, 2, json, ""); }
     let r = md_post::render_markdown(&content, &base_dir);
     // dry-render 校验所有本地图存在与格式
     for im in &r.local_images {
@@ -896,6 +942,7 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
     if title.trim().is_empty() {
         return write_json_err("帖子标题不能为空", 2, json, "");
     }
+    if let Err(e) = md_post::validate_markdown_image_urls(&md_content) { return write_json_err(&e, 2, json, ""); }
     let rendered = md_post::render_markdown(&md_content, &base_dir);
     for im in &rendered.local_images {
         if let Err(e) = md_post::validate_local_image_for_md(&im.path) {
@@ -912,12 +959,13 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
     }
     let plain_for_limits = if rendered.plain_text.trim().is_empty() { title.trim() } else { rendered.plain_text.as_str() };
     if !yes {
-        let form = md_post::build_markdown_post_form(title, &rendered, &[], &[], &[], topics).unwrap_or_default();
+        let preview_local: Vec<(std::path::PathBuf, String)> = rendered.local_images.iter().enumerate().map(|(i, im)| (im.path.clone(), format!("preview://local/{}", i))).collect();
+        let form = md_post::build_markdown_post_form(title, &rendered, &preview_local, &[], &[], topics).unwrap_or_default();
         let form_obj: serde_json::Map<String, serde_json::Value> = form.into_iter().map(|(k, v)| (k, serde_json::Value::String(v))).collect();
         if json {
             println!("{}", serde_json::json!({
                 "action":"post", "dry_run":true, "ok":true, "markdown":true, "title":title, "link_tag":w::LINK_TAG,
-                "preview": form_obj, "images": rendered.local_images, "external_images": rendered.external_images,
+                "preview": form_obj, "local_images": rendered.local_images, "external_images": rendered.external_images,
                 "rehost_external": rehost_external,
                 "msg":"Markdown 发帖预览（本地图将在 --yes 时上传并替换 URL）：加 --yes 才会实发"
             }));
