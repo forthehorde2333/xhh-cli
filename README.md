@@ -1,6 +1,6 @@
 # xhh-search
 
-小黑盒（xiaoheihe）社区工具，Rust 编写，单文件 exe：匿名搜索与评论读取开箱即用，登录后支持发评论、点赞与收藏。
+小黑盒（xiaoheihe）社区工具，Rust 编写，单文件 exe：匿名搜索与评论读取开箱即用，登录后支持发评论、点赞收藏、图片上传、发帖、投票与投币。
 
 ## 它是什么
 
@@ -49,7 +49,20 @@ xhh-search comment <link_id> --text <内容> [--reply 评论ID] [--root 根评�
 xhh-search like <link_id> [--undo] [--yes] [--json]
 xhh-search fav <link_id> [--undo] [--folder 收藏夹ID] [--yes] [--json]
 xhh-search like-comment <comment_id> [--link <link_id>] [--yes] [--json]
+xhh-search upload <图片路径>... [--yes] [--json]
+xhh-search limits [--json]
+xhh-search post --title <标题> --text <正文> [--topic ID]... [--img 本地图]... [--link-tag 27] [--yes] [--json]
+xhh-search vote <link_id> --options id1,id2 [--yes] [--json]
+xhh-search coin <link_id> [--undo] [--yes] [--json]
 ```
+
+### 上传、发帖、投票与投币
+
+- `limits`：**只读**命令（不需要 `--yes`，但需先登录），查询当前账号的发帖/评论限制。
+- `upload <图片>...`：把本地图片（png/jpg/jpeg/gif/webp）上传到小黑盒图床并打印可公开访问的 URL（可用于 `comment --img`）。**注意：上传后的图片保留在账号图床，平台无公开删除图片接口。**
+- `post`：发布图文帖。先不带 `--yes` 预览（不会上传图片也不发请求），加 `--yes` 后流程为：查询 `limits` → 依次上传 `--img` 本地图 → 提交富文本块到 `link/post`。`--topic` 可多次传入或逗号分隔。
+- `vote` / `coin`：给投票帖投选项（`--options` 逗号分隔选项 ID）/ 给帖子投币（`--undo` 取消投币）。
+- **安全闸**：除只读的 `limits` 外，以上命令未传 `--yes` 时一律只输出预览并退出（退出码 0），零写请求。写请求绝不自动重试。
 
 示例：
 
@@ -144,7 +157,8 @@ $XHH_HOME/comments-<link_id>-<YYYYMMDD-HHMMSS>/
 
 ## 免责声明
 
-本项目仅用于个人学习、信息检索与本人账号的授权操作。请遵守小黑盒的用户协议与社区规范，控制评论/点赞频率，不要刷屏、骚扰他人或用于商业批量操作。写操作会对你的真实账号产生公开影响，请自行确认预览内容并承担相应账号风险。接口字段和签名算法可能随平台更新而变化，不保证长期可用。
+本项目仅用于个人学习、信息检索与本人账号的授权操作。请遵守小黑盒的用户协议与社区规范，控制评论/点赞频率，不要刷屏、骚扰他人或用于商业批量操作。写操作会对你的真实账号产生公开影响，请自行确认预览内容并承担相应账号风险。接口字段和签名算法可能随平台更新而变化，不保证长期可用。 写操作请控制频率，遵守小黑盒社区规范；账号触发验证码或封禁风险由使用者自行承担。
+
 
 ## License
 

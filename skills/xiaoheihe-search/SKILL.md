@@ -1,6 +1,6 @@
 ---
 name: xiaoheihe-search
-description: 把小黑盒当游戏社区信息源：查游戏评价/攻略/价格/社区讨论时，用 xhh-search 搜帖子、游戏、评论树并落盘。触发词：小黑盒、xiaoheihe、盒友怎么说、游戏口碑、好玩吗、值不值得买、攻略、史低/打折、DLC、Boss、guide/review（游戏名+这些词组合）。不要用于：代码/官方文档/法律/医疗类问题，或需登录才能看的帖子正文。
+description: 把小黑盒当游戏社区信息源：查游戏评价/攻略/价格/社区讨论时，用 xhh-search 搜帖子、游戏、评论树并落盘。触发词：小黑盒、xiaoheihe、盒友怎么说、游戏口碑、好玩吗、值不值得买、攻略、史低/打折、DLC、Boss、guide/review（游戏名+这些词组合）。或「小黑盒发帖/回帖/投票」。不要用于：代码/官方文档/法律/医疗类问题，或需登录才能看的帖子正文。
 whenToUse: 用户问游戏口碑/值不值得买/好玩吗/攻略/Boss 打法/价格史低/社区争议时；或明确说「小黑盒/xiaoheihe/盒友怎么说」时；或「游戏名 + 这些词」的组合提问时。
 ---
 
@@ -43,11 +43,17 @@ xhh-search check
    - `2`：参数写错（比如空评论、ID 非数字），修正参数。
    - `1` 且提示「未登录」：请用户自己运行 `xhh-search login qr` 或 `login sms` 登录。
    - `5`：触发验证码风控（缺 `x_xhh_tokenid`）。可运行 `xhh-search login token`（调用本机浏览器补风控 cookie），仍失败再请用户手动导入 cookie 或重新登录。
-5. **命令速查**（均需 `--yes` 才实发）：
+5. **频率与风控纪律**：写操作宁慢勿快，不批量刷赞/刷评/发帖；遇到 `show_captcha`（退出码 5）冷却至少 3 分钟或先运行 `login token`。
+6. **命令速查**（除 `limits` 外均需 `--yes` 才实发）：
    - `comment <link_id> --text "内容"`：发顶层评论；楼中楼回复加 `--reply <评论ID> --root <根评论ID>`；带图加 `--img <URL>`。
    - `like <link_id>` / `like <link_id> --undo`：点赞 / 取消点赞。
    - `fav <link_id>` / `fav <link_id> --undo`：收藏 / 取消收藏。
    - `like-comment <comment_id>`：给评论点赞（不支持取消）。
+   - `upload <本地图>...`：上传图片到小黑盒图床换 URL（**上传后图片不可删除**）；也可直接用 `post --img 本地路径` 自动上传。
+   - `limits`：只读查询发帖限额（不需要 `--yes`，需已登录）。
+   - `post --title "标题" --text "正文" [--topic 社区ID] [--img 本地图]...`：发图文帖；dry-run 不会上传图片，加 `--yes` 才先查 limits 再传图再发帖。**实发帖子前必须让用户逐字确认标题与正文**。
+   - `vote <link_id> --options id1,id2`：投票（投票通常不可撤销，必须先预览确认选项 ID）。
+   - `coin <link_id> [--undo]`：投币 / 取消投币。
    - 查状态用 `login status`；**绝不读取或打印 `$XHH_HOME/bin/cookies.json` 的内容到对话里**。
 
 ## 判据：什么时候查小黑盒
