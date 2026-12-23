@@ -16,5 +16,5 @@ fn explicit_xhh_home_keeps_output_inside_home() {
 #[test]
 fn default_normal_run_uses_d_drive_if_exists() {
     let d = resolve_output_dir(None, None, Path::new("C:/Users/u/.xhh-cli"), Path::new("D:/"));
-    assert_eq!(d, std::path::PathBuf::from("D:/xhh-cli-output"));
+    assert_eq!(d, std::path::PathBuf::from("D:/Atlas/output/xhh-cli"));
 }

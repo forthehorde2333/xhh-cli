@@ -21,14 +21,14 @@ pub fn resolve_home(env_home: Option<String>, user_home: &Path) -> PathBuf {
 /// 解析搜索结果/评论/正文落盘目录：
 /// 1. 环境变量 XHH_OUTPUT_DIR 非空时优先；
 /// 2. 用户显式设置了 XHH_HOME 时存于 $XHH_HOME 下（自定义目录与测试隔离）；
-/// 3. 普通默认场景存 D:\xhh-cli-output（无 D 盘时回退默认数据目录）。
+/// 3. 普通默认场景存 D:\Atlas\output\xhh-cli（无 D 盘时回退默认数据目录）。
 pub fn resolve_output_dir(env_out: Option<String>, env_home: Option<String>, home: &Path, d_root: &Path) -> PathBuf {
     if let Some(d) = env_out {
         if !d.trim().is_empty() { return PathBuf::from(d.trim()); }
     }
     let home_explicit = env_home.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false);
     if !home_explicit && d_root.exists() {
-        return d_root.join("xhh-cli-output");
+        return PathBuf::from("D:/Atlas/output/xhh-cli");
     }
     home.to_path_buf()
 }

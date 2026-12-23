@@ -49,7 +49,7 @@ xhh-cli --selftest
 xhh-cli check
 ```
 
-输出：每次 `search` / `comments` 调用在 `$XHH_OUTPUT_DIR`默认 `D:\xhh-cli-output`，可用环境变量 `XHH_OUTPUT_DIR` 自定义位置，显式设置 `XHH_HOME` 时跟随 `XHH_HOME`；Cookie 登录态仍存 `$XHH_HOME`下新建目录，写 `results.json` + `list.md`（评论写 `comments.json`）；`read` 写入 `$XHH_OUTPUT_DIR/read-<link_id>-<时间戳>/post.json``。终端会打印 `[dir] <路径>` 与清单；终端最多显示前 20 条，完整内容以落盘文件为准。
+输出：每次 `search` / `comments` 调用在 `$XHH_OUTPUT_DIR`默认 `D:\Atlas\output\xhh-cli`，可用环境变量 `XHH_OUTPUT_DIR` 自定义位置，显式设置 `XHH_HOME` 时跟随 `XHH_HOME`；Cookie 登录态仍存 `$XHH_HOME`下新建目录，写 `results.json` + `list.md`（评论写 `comments.json`）；`read` 写入 `$XHH_OUTPUT_DIR/read-<link_id>-<时间戳>/post.json``。终端会打印 `[dir] <路径>` 与清单；终端最多显示前 20 条，完整内容以落盘文件为准。
 
 ## 互动写操作（只有用户明确要求时才用）
 
