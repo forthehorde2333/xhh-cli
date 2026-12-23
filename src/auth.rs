@@ -504,24 +504,25 @@ pub fn http_get_json_loopback(port: u16, path: &str) -> Result<serde_json::Value
     write!(stream, "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n", path, port).map_err(|e| e.to_string())?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 2048];
-    loop {
-        match stream.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => break,
-            Err(e) => return Err(format!("read: {}", e)),
-        }
+    'outer: loop {
         if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
             let hdr = String::from_utf8_lossy(&buf[..pos]).to_string();
             for line in hdr.lines().skip(1) {
                 if let Some((k, v)) = line.split_once(':') {
                     if k.eq_ignore_ascii_case("content-length") {
                         if let Ok(len) = v.trim().parse::<usize>() {
-                            if buf.len() >= pos + 4 + len { break; }
+                            if buf.len() >= pos + 4 + len { break 'outer; }
                         }
                     }
                 }
             }
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => break,
+            Err(ref e) if e.kind() == std::io::ErrorKind::ConnectionReset && !buf.is_empty() => break,
+            Err(e) => return Err(format!("read: {}", e)),
         }
     }
     let text = String::from_utf8_lossy(&buf);
