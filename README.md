@@ -1,6 +1,6 @@
 # xhh-cli
 
-小黑盒（xiaoheihe）社区工具，Rust 编写，单文件 exe：匿名搜索与评论读取开箱即用，登录后支持发评论、点赞收藏、图片上传、发帖、投票与投币。
+不止搜索的小黑盒全能 CLI！Rust 原生单文件 exe，hkey 签名直连：搜帖读正文、看评论、查游戏库与玩家评测、扫码登录、点赞投币、Markdown 图文发帖一键上传图床。内置 MCP Server 与 Agent 技能包，让 Claude / Cursor 等 AI 助手直接读懂盒友心声，并自带安全预览闸与风控冷却保护。
 
 ## 它是什么
 
@@ -10,6 +10,10 @@
 - 写操作安全闸：不带 `--yes` 只打印预览，不发任何写请求；带 `--yes` 才真正提交。
 - 单文件：一个 `xhh-cli.exe`，不下载浏览器；仅在补风控 cookie 时按需调用本机已有的 Edge / Chrome headless。
 - 落盘：每次搜索/评论调用都在 `XHH_HOME` 下新建一个目录，保存 `results.json` / `list.md`（或 `comments.json`）。
+- 正文与游戏信息一站查清：`read` 读取帖子完整正文，`search --with-comments` 跨帖汇总热门评论，`games` / `review` / `game-detail` 查游戏库与评测。
+- Markdown 富文本发帖：`md-render` 本地预览，`post --md-file` 内嵌本地图片在 `--yes` 时自动上传图床并替换 URL。
+- 内置 MCP Server（`xhh-cli mcp`）：默认暴露 8 个只读工具；写工具只预览绝不通过 MCP 实发，支持风控熔断。
+- 风控安全防线：新增退出码 `5`（验证码风控）与 `6`（频率限制/写冷却保护）区分，跨进程写冷却与请求间隔保护，遇到风控绝不硬闯。
 
 ## 安装
 
