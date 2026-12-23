@@ -104,12 +104,14 @@ pub enum ClientError {
     NotLoggedIn(String),
     Business(String),
     Network(String),
+    RateLimited(String),
 }
 
 impl ClientError {
     pub fn exit_code(&self) -> u32 {
         match self {
             ClientError::CaptchaRequired(_) => 5,
+            ClientError::RateLimited(_) => 6,
             _ => 1,
         }
     }
@@ -128,7 +130,7 @@ impl From<String> for ClientError {
 impl std::fmt::Display for ClientError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let msg = match self {
-            ClientError::CaptchaRequired(m) | ClientError::NotLoggedIn(m) | ClientError::Business(m) | ClientError::Network(m) => m,
+            ClientError::CaptchaRequired(m) | ClientError::NotLoggedIn(m) | ClientError::Business(m) | ClientError::Network(m) | ClientError::RateLimited(m) => m,
         };
         write!(f, "{}", redact_secrets(msg))
     }
@@ -151,6 +153,9 @@ pub fn envelope_result(envelope: serde_json::Value) -> Result<serde_json::Value,
         }
         if obj.contains_key("status") && status != "ok" {
             let msg = obj.get("msg").or_else(|| obj.get("message")).and_then(|v| v.as_str()).unwrap_or("");
+            if msg.contains("操作过于频繁") || msg.contains("请求太频繁") || msg.contains("访问过于频繁") {
+                return Err(ClientError::RateLimited(crate::cookie::redact_secrets(msg)));
+            }
             let text = if msg.is_empty() { format!("业务失败（status={}）", status) } else { format!("{}（status={}）", msg, status) };
             return Err(ClientError::Business(text));
         }
@@ -219,6 +224,9 @@ impl Client {
         params: &[(String, String)],
         form: Option<&[(String, String)]>,
     ) -> Result<(serde_json::Value, Vec<String>), ClientError> {
+        if !crate::throttle::is_loopback_url(&self.base_url) {
+            crate::throttle::throttle_request(endpoint).await;
+        }
         let ts = chrono::Utc::now().timestamp() as u64;
         let nonce = make_nonce(ts);
         let ck_init = self.cookie_header();
@@ -290,7 +298,10 @@ impl Client {
                         clip_chars(&redact_secrets(&text), 120)
                     )));
                     let code = status.as_u16();
-                    if method.eq_ignore_ascii_case("GET") && (code >= 500 || code == 429) {
+                    if code == 429 {
+                        return Err(ClientError::RateLimited("触发频率限制 HTTP 429，请冷却 3–10 分钟后再试，切勿立即重试".to_string()));
+                    }
+                    if method.eq_ignore_ascii_case("GET") && matches!(code, 502 | 503 | 504) {
                         continue;
                     }
                     return Err(last_err.unwrap());
@@ -303,11 +314,16 @@ impl Client {
                 ));
             }
 
+            let msg_str = parsed.get("msg").or_else(|| parsed.get("message")).and_then(|m| m.as_str()).unwrap_or("");
+            let freq_hit = msg_str.contains("操作过于频繁") || msg_str.contains("请求太频繁") || msg_str.contains("访问过于频繁");
+            if status.as_u16() == 429 || freq_hit {
+                let clean = if freq_hit { format!("触发频率限制：{}", msg_str) } else { format!("触发频率限制 HTTP 429（{}），请冷却 3–10 分钟后再试", msg_str) };
+                return Err(ClientError::RateLimited(crate::cookie::redact_secrets(&clean)));
+            }
             if !status.is_success() {
-                let msg = parsed.get("msg").or_else(|| parsed.get("message")).and_then(|m| m.as_str()).unwrap_or("");
-                let detail = if msg.is_empty() { format!("HTTP {}", status.as_u16()) } else { format!("HTTP {}: {}", status.as_u16(), msg) };
+                let detail = if msg_str.is_empty() { format!("HTTP {}", status.as_u16()) } else { format!("HTTP {}: {}", status.as_u16(), msg_str) };
                 last_err = Some(ClientError::Network(redact_secrets(&detail)));
-                if method.eq_ignore_ascii_case("GET") && (status.as_u16() >= 500 || status.as_u16() == 429) {
+                if method.eq_ignore_ascii_case("GET") && matches!(status.as_u16(), 502 | 503 | 504) {
                     continue;
                 }
                 return Err(last_err.unwrap());

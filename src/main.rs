@@ -363,9 +363,43 @@ fn client_err_exit(e: xhh_cli::client::ClientError, json: bool) -> ExitCode {
     let msg = e.to_string();
     let _ = write_json_err(&msg, code as u32, json, "");
     if !json && code == 5 {
-        eprintln!("提示：先运行 xhh-cli login token 补风控 cookie 后再重试（写请求本工具不会自动重发）");
+        eprintln!("提示：先运行 xhh-cli login token 补风控 cookie 或人工过滑块，冷却 3–10 分钟后再试（本工具不会自动重发）");
+    } else if !json && code == 6 {
+        eprintln!("提示：触发频率限制或写冷却保护，请冷却 3–10 分钟后再试，切勿连续重试");
     }
     ExitCode::from(code as u8)
+}
+
+
+fn write_interval_env() -> u64 {
+    xhh_cli::throttle::write_interval_secs(std::env::var("XHH_WRITE_INTERVAL_SECS").ok().as_deref())
+}
+
+/// 返回 Some(exit) 表示被冷却拦截，None 表示放行（回环地址豁免）
+fn check_write_gate(endpoint: &str, json: bool) -> Option<ExitCode> {
+    let base = std::env::var("XHH_API_BASE_URL").unwrap_or_default();
+    if xhh_cli::throttle::is_loopback_url(&base) { return None; }
+    let home = home_path();
+    let state = xhh_cli::throttle::load_rate_state(&home);
+    let now = chrono::Utc::now().timestamp();
+    let interval = write_interval_env();
+    if let Err(rem) = xhh_cli::throttle::check_write_cooldown(&state, endpoint, now, interval) {
+        let msg = format!("距离上次写操作仍在冷却期内（剩余 {} 秒），为避免触发风控请稍后再试（可用 XHH_WRITE_INTERVAL_SECS 调大间隔）", rem);
+        let _ = write_json_err(&msg, 6, json, "");
+        return Some(ExitCode::from(6));
+    }
+    None
+}
+
+fn record_write_sent(endpoint: &str) {
+    let base = std::env::var("XHH_API_BASE_URL").unwrap_or_default();
+    if xhh_cli::throttle::is_loopback_url(&base) || !xhh_cli::throttle::is_write_cooldown_endpoint(endpoint) { return; }
+    let home = home_path();
+    let now = chrono::Utc::now().timestamp();
+    let mut state = xhh_cli::throttle::load_rate_state(&home);
+    let interval = if endpoint == xhh_cli::write_api::ENDPOINT_POST { write_interval_env().max(60) } else { write_interval_env() };
+    xhh_cli::throttle::record_write_sent_to(&mut state, endpoint, now, interval);
+    let _ = xhh_cli::throttle::save_rate_state(&home, &state);
 }
 
 async fn run_write_cmd(cmd: &Command) -> ExitCode {
@@ -399,6 +433,7 @@ async fn run_write_cmd(cmd: &Command) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    if let Some(ex) = check_write_gate(endpoint, json) { return ex; }
     let (_jar, client) = match load_login_client(&home, json) {
         Ok(v) => v,
         Err(code) => return code,
@@ -406,13 +441,17 @@ async fn run_write_cmd(cmd: &Command) -> ExitCode {
 
     match client.post_form(endpoint, &[], &form).await {
         Ok(val) => {
+            record_write_sent(endpoint);
             let cid = val.get("comment_id").or_else(|| val.get("commentid")).or_else(|| val.get("id"))
                 .map(|v| match v { serde_json::Value::String(s) => s.clone(), o => o.to_string() });
             let msg = val.get("msg").and_then(|m| m.as_str()).unwrap_or("成功");
             print_write_result(&w::WriteResult { action: action.into(), dry_run: false, ok: true, link_id: link_id_opt, comment_id: cid.or(comment_id_opt), preview: serde_json::Value::Null, msg: msg.to_string() }, json);
             ExitCode::SUCCESS
         }
-        Err(e) => client_err_exit(e, json),
+        Err(e) => {
+            if e.exit_code() != 5 && e.exit_code() != 6 { record_write_sent(endpoint); }
+            client_err_exit(e, json)
+        }
     }
 }
 
@@ -555,7 +594,14 @@ async fn run_upload_cmd(cmd: &Command) -> ExitCode {
     }
     let (_, client) = match load_login_client(&home, json) { Ok(v) => v, Err(c) => return c };
     let mut urls = Vec::new();
-    for (p, b, mime, w, h) in &preloaded {
+    for (idx, (p, b, mime, w, h)) in preloaded.iter().enumerate() {
+        if idx > 0 {
+            let base = std::env::var("XHH_API_BASE_URL").unwrap_or_default();
+            let cos_base = std::env::var("XHH_COS_BASE_URL_OVERRIDE").unwrap_or(base.clone());
+            if !xhh_cli::throttle::is_loopback_url(&cos_base) {
+                tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+            }
+        }
         match w::upload_one_with_data(&client, p, b, mime, *w, *h, std::env::var("XHH_COS_BASE_URL_OVERRIDE").ok().as_deref()).await {
             Ok(u) => urls.push(u),
             Err(e) => {
@@ -625,6 +671,7 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
+    if let Some(ex) = check_write_gate(xhh_cli::write_api::ENDPOINT_POST, json) { return ex; }
     let (_, client) = match load_login_client(&home, json) { Ok(v) => v, Err(c) => return c };
     let limits = match w::get_post_limits(&client).await {
         Ok(l) => l,
@@ -634,7 +681,14 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
         return write_json_err(&e, 1, json, "限额校验未通过: ");
     }
     let mut uploaded: Vec<(String, u32, u32)> = Vec::new();
-    for (p, b, mime, w, h) in &preloaded {
+    for (idx, (p, b, mime, w, h)) in preloaded.iter().enumerate() {
+        if idx > 0 {
+            let base = std::env::var("XHH_API_BASE_URL").unwrap_or_default();
+            let cos_base = std::env::var("XHH_COS_BASE_URL_OVERRIDE").unwrap_or(base.clone());
+            if !xhh_cli::throttle::is_loopback_url(&cos_base) {
+                tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+            }
+        }
         match w::upload_one_with_data(&client, p, b, mime, *w, *h, std::env::var("XHH_COS_BASE_URL_OVERRIDE").ok().as_deref()).await {
             Ok(u) => uploaded.push((u, *w, *h)),
             Err(e) => {
@@ -650,6 +704,7 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
     };
     match client.post_form(w::ENDPOINT_POST, &[], &form).await {
         Ok(res) => {
+            record_write_sent(w::ENDPOINT_POST);
             let lid = res.get("link_id").or_else(|| res.get("linkid")).map(|v| match v {
                 serde_json::Value::String(s) => s.clone(),
                 other => other.to_string(),
@@ -688,13 +743,15 @@ async fn run_vote_coin_cmd(cmd: &Command) -> ExitCode {
         else { println!("[预览 dry_run: true] 动作 {}（加 --yes 才会真正执行）: {}", action, serde_json::to_string(&preview).unwrap_or_default()); }
         return ExitCode::SUCCESS;
     }
+    if let Some(ex) = check_write_gate(endpoint, json) { return ex; }
     let (_, client) = match load_login_client(&home, json) { Ok(v) => v, Err(c) => return c };
     match client.post_form(endpoint, &[], &form).await {
         Ok(res) => {
+            record_write_sent(endpoint);
             if json { println!("{}", serde_json::json!({"action":action,"dry_run":false,"ok":true,"link_id":link_id,"result":res,"msg":"成功"})); }
             else { println!("{} 成功", action); }
             ExitCode::SUCCESS
         }
-        Err(e) => client_err_exit(e, json),
+        Err(e) => { if e.exit_code() != 5 && e.exit_code() != 6 { record_write_sent(endpoint); } client_err_exit(e, json) },
     }
 }

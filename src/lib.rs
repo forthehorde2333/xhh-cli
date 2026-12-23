@@ -7,3 +7,4 @@ pub mod output;
 pub mod sign;
 pub mod store;
 pub mod write_api;
+pub mod throttle;
