@@ -142,7 +142,7 @@ fn anonymous_search_carries_local_cookies_and_captcha_exit_5() {
     // 匿名请求需带上本地 x_xhh_tokenid 降低风控（spec L38）
     let rt = tokio::runtime::Runtime::new().unwrap();
     let client = xhh_cli::client::Client::with_local_cookie_header(&home);
-    assert!(client.cookie_header.as_deref().unwrap_or("").contains("x_xhh_tokenid=risk_token_value_123"));
+    assert!(client.cookie_header().unwrap_or_default().as_str().contains("x_xhh_tokenid=risk_token_value_123"));
     let _ = rt.block_on(client.get_json_typed("/bbs/app/api/general/search/v1", &[]));
     assert!(reqs.lock().unwrap().len() >= 1);
     cleanup(&home);

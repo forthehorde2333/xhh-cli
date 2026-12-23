@@ -8,7 +8,7 @@ use rsa::pkcs8::DecodePublicKey;
 use rsa::Pkcs1v15Encrypt;
 
 use crate::client::{envelope_result, Client, ClientError};
-use crate::cookie::{clear_login, cookie_store_path, load_store, save_store, CookieJar};
+use crate::cookie::{LOGIN_COOKIE_NAMES, clear_login, cookie_store_path, load_store, save_store, CookieJar};
 
 pub const PHONE_RSA_PUBLIC_KEY_PEM: &str = "-----BEGIN PUBLIC KEY-----\nMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDZgjVwAiKTjZ55nG+mW6r3TSU4\nECvNYqDMIS/bhCj2QaH5GI/KZb2TBp+CBvUj9SLFnmJQ0kzHzHoGZCQ88VevCffF\n7JePGF9cmKQqotlfTKbV4oxV5iLz7JSG6b/Vg7AXtrTolNtWsa8HiB0tI0YClYaQ\nlOXm4UxLeSxQwSFETwIDAQAB\n-----END PUBLIC KEY-----";
 
@@ -193,9 +193,6 @@ pub async fn qr_start(client: &Client, app: &str) -> Result<(String, String, u64
 pub async fn qr_poll_once(client: &Client, qr: &str, app: &str) -> Result<QrPoll, ClientError> {
     let params = vec![("qr".to_string(), qr.to_string()), ("app".to_string(), app.to_string())];
     let (env, sc) = client.request_raw("GET", "/account/qr_state/", &params, None).await?;
-    if env.get("status").and_then(|v| v.as_str()) == Some("show_captcha") {
-        return Err(ClientError::CaptchaRequired("扫码状态接口触发验证码风控".to_string()));
-    }
     Ok(parse_qr_state_response_with_cookies(&env, &sc))
 }
 
@@ -203,9 +200,13 @@ pub async fn restore_login_envelope(client: &Client) -> Result<(serde_json::Valu
     client.request_raw("GET", "/account/restore_login", &[], None).await
 }
 
-pub fn merge_set_cookies_and_persist(home: &Path, jar: &CookieJar, set_cookies: &[String]) -> CookieJar {
+/// 纯合并函数：清除磁盘旧账号 9 个登录键、保留风控 cookie，合并新会话；落盘由 finalize_login_session 统一执行一次。
+pub fn merge_login_session_fresh(home: &Path, base_jar: &CookieJar, set_cookies: &[String]) -> CookieJar {
     let mut merged = load_store(home);
-    merged.merge_from(jar);
+    for k in LOGIN_COOKIE_NAMES {
+        merged.remove(k);
+    }
+    merged.merge_from(base_jar);
     for sc in set_cookies {
         merged.absorb_set_cookie(sc);
     }
@@ -213,37 +214,32 @@ pub fn merge_set_cookies_and_persist(home: &Path, jar: &CookieJar, set_cookies: 
 }
 
 pub async fn finalize_login_session(client: &Client, home: &Path, base_jar: &CookieJar, fallback_profile: &serde_json::Value) -> (CookieJar, serde_json::Value) {
-    {
-        let home = home.to_path_buf();
-        let base = base_jar.clone();
-        let fb = fallback_profile.clone();
-        let c = Client::with_cookie_and_base_url(Some(base.to_header()), &client.base_url).with_persist(&home);
-        match restore_login_envelope(&c).await {
-            Ok((env, sc)) => {
-                let mut merged = merge_set_cookies_and_persist(&home, &base, &sc);
-                let res = envelope_result(env.clone()).unwrap_or(fb.clone());
-                let hbid = res.get("heybox_id").or_else(|| res.get("profile").and_then(|p| p.get("heybox_id"))).or_else(|| res.get("account_detail").and_then(|d| d.get("userid"))).or_else(|| fb.get("profile").and_then(|p| p.get("heybox_id"))).or_else(|| fb.get("heybox_id")).map(|v| match v {
-                    serde_json::Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                }).unwrap_or_default();
-                if !hbid.is_empty() {
-                    merged.set("heybox_id", &hbid);
-                    merged.set("user_heybox_id", &hbid);
-                }
-                if let Some(nick) = res.get("nickname").or_else(|| res.get("profile").and_then(|p| p.get("nickname"))).and_then(|n| n.as_str()) {
-                    merged.set("nickname", nick);
-                }
-                let _ = save_store(&home, &merged, None);
-                let _ = merged.has_user_pkey();
-                (merged, res)
+    let base = base_jar.clone();
+    let fb = fallback_profile.clone();
+    let c = Client::with_cookie_and_base_url(Some(base.to_header()), &client.base_url);
+    let (merged, res) = match restore_login_envelope(&c).await {
+        Ok((env, sc)) => {
+            let mut merged = merge_login_session_fresh(home, &base, &sc);
+            let res = envelope_result(env).unwrap_or(fb.clone());
+            let hbid = res.get("heybox_id").or_else(|| res.get("profile").and_then(|p| p.get("heybox_id"))).or_else(|| res.get("account_detail").and_then(|d| d.get("userid"))).or_else(|| fb.get("profile").and_then(|p| p.get("heybox_id"))).or_else(|| fb.get("heybox_id")).map(|v| match v {
+                serde_json::Value::String(s) => s.clone(),
+                other => other.to_string(),
+            }).unwrap_or_default();
+            if !hbid.is_empty() {
+                merged.set("heybox_id", &hbid);
+                merged.set("user_heybox_id", &hbid);
             }
-            Err(_) => {
-                let merged = merge_set_cookies_and_persist(&home, &base, &[]);
-                let _ = save_store(&home, &merged, None);
-                (merged, fb)
+            if let Some(nick) = res.get("nickname").or_else(|| res.get("profile").and_then(|p| p.get("nickname"))).and_then(|n| n.as_str()) {
+                merged.set("nickname", nick);
             }
+            (merged, res)
         }
+        Err(_) => (merge_login_session_fresh(home, &base, &[]), fb),
+    };
+    if let Err(e) = save_store(home, &merged, None) {
+        eprintln!("警告：登录 cookie 写盘失败：{}", e);
     }
+    (merged, res)
 }
 
 pub async fn sms_send(client: &Client, phone_raw: &str) -> Result<(), ClientError> {
@@ -298,8 +294,8 @@ pub async fn verify_2fa_with_client(client: &Client, home: &Path, code6: &str) -
     let body_pkey = res_val.get("pkey").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string());
     let base_str = pending.get("cookies").and_then(|v| v.as_str()).unwrap_or("");
     let mut base = CookieJar::parse(base_str);
-    if let Some(ref ck) = client.cookie_header {
-        base.merge_from(&CookieJar::parse(ck));
+    if let Some(ck) = client.cookie_header() {
+        base.merge_from(&CookieJar::parse(&ck));
     }
     for sc in &set_cookies {
         base.absorb_set_cookie(sc);
@@ -432,8 +428,9 @@ pub fn filter_xhh_cookies(cookies_json: &serde_json::Value) -> CookieJar {
 
 pub fn merge_risk_token_preserving_login(local: &mut CookieJar, token_jar: &CookieJar) {
     let mut filtered = token_jar.clone();
-    filtered.remove("user_pkey");
-    filtered.remove("pkey");
+    for k in LOGIN_COOKIE_NAMES {
+        filtered.remove(k);
+    }
     local.merge_from(&filtered);
 }
 
@@ -450,6 +447,33 @@ impl Drop for BrowserGuard {
     }
 }
 
+
+fn send_ws_nonblocking<S>(ws: &mut tungstenite::WebSocket<S>, msg: tungstenite::Message) -> Result<(), tungstenite::Error>
+where
+    S: std::io::Read + std::io::Write,
+{
+    match ws.send(msg) {
+        Ok(()) => Ok(()),
+        Err(tungstenite::Error::Io(ref e)) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
+            // tungstenite 0.30 send = write + flush，WouldBlock 时消息已入写缓冲，循环 flush 直至发出
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                match ws.flush() {
+                    Ok(()) => return Ok(()),
+                    Err(tungstenite::Error::Io(ref fe)) if fe.kind() == std::io::ErrorKind::WouldBlock || fe.kind() == std::io::ErrorKind::TimedOut => {
+                        if std::time::Instant::now() >= deadline {
+                            return Err(tungstenite::Error::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "CDP flush 超时")));
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(other) => return Err(other),
+                }
+            }
+        }
+        Err(other) => Err(other),
+    }
+}
+
 struct CdpClient {
     ws: tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
     next_id: u64,
@@ -463,7 +487,7 @@ impl CdpClient {
         if let Some(sid) = session_id {
             msg["sessionId"] = serde_json::Value::String(sid.to_string());
         }
-        self.ws.send(tungstenite::Message::Text(msg.to_string().into())).map_err(|e| format!("CDP 发送 {} 失败: {}", method, e))?;
+        send_ws_nonblocking(&mut self.ws, tungstenite::Message::Text(msg.to_string().into())).map_err(|e| format!("CDP 发送 {} 失败: {}", method, e))?;
         Ok(id)
     }
 
@@ -485,7 +509,7 @@ impl CdpClient {
                         return Ok(v.get("result").cloned().unwrap_or(serde_json::Value::Null));
                     }
                 }
-                Err(tungstenite::Error::Io(ref e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(tungstenite::Error::Io(ref e)) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
                 Err(e) => return Err(format!("CDP 读取失败: {}", e)),
@@ -504,8 +528,7 @@ pub fn run_cdp_collect(ws_url: &str, target_url: &str, max_polls: usize, poll_de
     let (ws, _) = tungstenite::connect(ws_url).map_err(|e| format!("连接 CDP WebSocket 失败: {}", e))?;
     let _ = ws.get_ref();
     if let tungstenite::stream::MaybeTlsStream::Plain(tcp) = ws.get_ref() {
-        let _ = tcp.set_nonblocking(false);
-        let _ = tcp.set_read_timeout(Some(std::time::Duration::from_millis(300)));
+        let _ = tcp.set_nonblocking(true);
         let _ = tcp.set_write_timeout(Some(std::time::Duration::from_secs(5)));
     }
     let mut cdp = CdpClient { ws, next_id: 0 };
@@ -518,13 +541,15 @@ pub fn run_cdp_collect(ws_url: &str, target_url: &str, max_polls: usize, poll_de
     cdp.call("Network.enable", serde_json::json!({}), Some(&session_id))?;
     cdp.call("Page.navigate", serde_json::json!({ "url": target_url }), Some(&session_id))?;
 
+    let mut delay = std::time::Duration::from_millis(200).min(poll_delay);
     for _ in 0..max_polls {
-        std::thread::sleep(poll_delay);
         let res = cdp.call("Network.getAllCookies", serde_json::json!({}), Some(&session_id))?;
         let jar = filter_xhh_cookies(&res);
         if jar.get("x_xhh_tokenid").map(|s| !s.is_empty()).unwrap_or(false) {
             return Ok(jar);
         }
+        std::thread::sleep(delay);
+        delay = (delay * 2).min(poll_delay);
     }
     Err("页面加载后仍未获取到 x_xhh_tokenid，请重试 login token".to_string())
 }
@@ -559,6 +584,11 @@ pub fn http_get_json_loopback(port: u16, path: &str) -> Result<serde_json::Value
     }
     let text = String::from_utf8_lossy(&buf);
     let (head, body) = text.split_once("\r\n\r\n").unwrap_or(("", text.as_ref()));
+    let first_line = head.lines().next().unwrap_or("");
+    let status_code = first_line.split_whitespace().nth(1).and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
+    if status_code != 200 {
+        return Err(format!("CDP loopback 返回非 200 状态码（HTTP {}）", status_code));
+    }
     if body.trim().is_empty() {
         return Err(format!("空响应（头 {} 字节，总读 {} 字节）", head.len(), buf.len()));
     }
@@ -598,10 +628,12 @@ pub fn login_token_sync(home: &Path) -> Result<CookieJar, String> {
 
     let _guard = BrowserGuard { child, profile_dir };
 
-    let ver_url = format!("http://127.0.0.1:{}/json/version", port);
     let mut ws_url: Option<String> = None;
     let mut last_probe_err = String::new();
-    for _ in 0..60 {
+    let probe_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut probes = 0usize;
+    while std::time::Instant::now() < probe_deadline {
+        probes += 1;
         match http_get_json_loopback(port, "/json/version") {
             Ok(resp) => {
                 if let Some(u) = resp.get("webSocketDebuggerUrl").and_then(|v| v.as_str()) {
@@ -615,8 +647,7 @@ pub fn login_token_sync(home: &Path) -> Result<CookieJar, String> {
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
-    let ws_url = ws_url.ok_or_else(|| format!("浏览器 CDP 端口 {} 在 15 秒内未就绪（最后探测错误: {}）", port, last_probe_err))?;
-    let _ = ver_url;
+    let ws_url = ws_url.ok_or_else(|| format!("浏览器 CDP 端口 {} 在 30 秒内（尝试 {} 次）未就绪，最后探测错误: {}", port, probes, last_probe_err))?;
 
     let token_jar = run_cdp_collect(&ws_url, "https://www.xiaoheihe.cn/app/bbs/home", 12, std::time::Duration::from_millis(1500))?;
 
@@ -628,3 +659,26 @@ pub fn login_token_sync(home: &Path) -> Result<CookieJar, String> {
 
 
 
+
+#[cfg(test)]
+mod audit_loopback_tests {
+    use std::io::Write;
+
+    #[test]
+    fn loopback_non_200_returns_err() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l.accept() {
+                let mut buf = [0u8; 512];
+                let _ = std::io::Read::read(&mut s, &mut buf);
+                let body = "{}";
+                let resp = format!("HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        let res = super::http_get_json_loopback(port, "/json/version");
+        let _ = h.join();
+        assert!(res.is_err(), "expected Err on HTTP 404, got {:?}", res);
+    }
+}

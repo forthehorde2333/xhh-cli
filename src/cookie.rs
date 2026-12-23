@@ -102,6 +102,15 @@ impl CookieJar {
                             return true;
                         }
                     }
+                } else if k.trim().eq_ignore_ascii_case("expires") {
+                    let vs = v.trim();
+                    let parsed = chrono::DateTime::parse_from_rfc2822(vs)
+                        .or_else(|_| chrono::DateTime::parse_from_str(vs, "%a, %d %b %Y %H:%M:%S %Z"));
+                    if let Ok(dt) = parsed {
+                        if dt.with_timezone(&chrono::Utc) < chrono::Utc::now() {
+                            return true;
+                        }
+                    }
                 }
             }
         }
@@ -147,24 +156,55 @@ pub fn save_store(home: &Path, jar: &CookieJar, meta: Option<&serde_json::Value>
         .and_then(|m| m.get("ua"))
         .and_then(|v| v.as_str())
         .unwrap_or(crate::client::USER_AGENT);
+    static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let path = cookie_store_path(home);
+    let cookie_hdr = jar.to_header();
+    if let Ok(existing) = std::fs::read_to_string(&path) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&existing) {
+            let same = val.get("cookie").and_then(|v| v.as_str()) == Some(cookie_hdr.as_str())
+                && val.get("pkey").and_then(|v| v.as_str()).unwrap_or("") == pkey
+                && val.get("heybox_id").and_then(|v| v.as_str()).unwrap_or("") == heybox_id
+                && val.get("ua").and_then(|v| v.as_str()).unwrap_or(ua) == ua;
+            if same {
+                return Ok(());
+            }
+        }
+    }
     let saved_at = chrono::Utc::now().timestamp();
     let out = serde_json::json!({
-        "cookie": jar.to_header(),
+        "cookie": cookie_hdr,
         "pkey": pkey,
         "heybox_id": heybox_id,
         "ua": ua,
         "saved_at": saved_at,
     });
-    let path = cookie_store_path(home);
-    let tmp = path.with_extension("json.tmp");
+    let tmp_name = format!("cookies.json.tmp-{}-{}", std::process::id(), NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let tmp = path.with_file_name(tmp_name);
     let text = serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, text).map_err(|e| format!("写入凭据临时文件失败: {}", e))?;
+    if let Err(e) = std::fs::write(&tmp, text) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("写入凭据临时文件失败: {}", e));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
     }
-    std::fs::rename(&tmp, &path).map_err(|e| format!("替换凭据文件失败: {}", e))?;
+    let mut last_err = None;
+    for attempt in 0..20 {
+        match std::fs::rename(&tmp, &path) {
+            Ok(()) => { last_err = None; break; }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && attempt < 19 => {
+                last_err = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(e) => { last_err = Some(e); break; }
+        }
+    }
+    if let Some(e) = last_err {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("替换凭据文件失败: {}", e));
+    }
     Ok(())
 }
 
@@ -180,7 +220,7 @@ pub fn clear_login(jar: &mut CookieJar, all: bool) {
 
 /// Redact sensitive key/value pairs, JSON string values and mainland mobile numbers.
 pub fn redact_secrets(text: &str) -> String {
-    const KEYS: [&str; 13] = ["user_pkey", "x_xhh_tokenid", "phone_num", "tmpsecretkey", "tmpsecretid", "sessiontoken", "securitytoken", "authorization", "signature", "pkey", "phone", "code", "q-ak"];
+    const KEYS: [&str; 15] = ["user_pkey", "x_xhh_tokenid", "phone_num", "tmpsecretkey", "tmpsecretid", "sessiontoken", "securitytoken", "authorization", "signature", "pkey", "phone", "code", "q-ak", "token", "secretkey"];
     let b = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
@@ -191,29 +231,65 @@ pub fn redact_secrets(text: &str) -> String {
                 let kb = key.as_bytes();
                 if i + kb.len() <= b.len() && text.as_bytes()[i..i + kb.len()].eq_ignore_ascii_case(kb) {
                     let mut j = i + kb.len();
-                    // skip optional closing quote and whitespace before ':' or '='
                     while j < b.len() && (b[j] == b'"' || b[j] == b'\'' || b[j].is_ascii_whitespace()) {
                         j += 1;
                     }
-                    if j < b.len() && (b[j] == b'=' || b[j] == b':') {
+                    if j + 3 <= b.len() && b[j..j + 3].eq_ignore_ascii_case(b"%3D") {
+                        j += 3;
+                    } else if j < b.len() && (b[j] == b'=' || b[j] == b':') {
                         j += 1;
-                        while j < b.len() && (b[j] == b'"' || b[j] == b'\'' || b[j].is_ascii_whitespace()) {
+                    } else {
+                        continue;
+                    }
+                    while j < b.len() && b[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    let quote = if j < b.len() && (b[j] == b'"' || b[j] == b'\'') { Some(b[j]) } else { None };
+                    let vstart = j;
+                    if quote.is_some() {
+                        j += 1; // 跳过起始引号，替换文本包含起始与闭合引号之间全部内容
+                    }
+                    if key == "authorization" && j + 7 <= b.len() && b[j..j + 7].eq_ignore_ascii_case(b"bearer ") {
+                        j += 7;
+                    }
+                    while j < b.len() {
+                        if quote.is_some() && b[j] == b'\\' {
+                            // 跳过转义对（反斜杠 + 下一个完整 UTF-8 字符）
                             j += 1;
+                            if j < b.len() {
+                                j += text[j..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+                            }
+                            continue;
                         }
-                        let vstart = j;
-                        while j < b.len() {
-                            let c = b[j];
-                            if c == b';' || c == b'&' || c.is_ascii_whitespace() || c == b'"' || c == b'\'' || c == b',' || c == b'}' || c == b']' {
+                        let ch = text[j..].chars().next().unwrap();
+                        if let Some(q) = quote {
+                            if b[j] == q {
+                                break; // 闭合引号留给后续原文输出，保持 JSON 合法
+                            }
+                            if ch == '\n' || ch == '\r' {
+                                break; // JSON 字符串内不允许裸换行，防止截断输入吞掉后续结构
+                            }
+                            j += ch.len_utf8();
+                        } else {
+                            if ch == '\\' && j + 1 < b.len() && (b[j + 1] == b'"' || b[j + 1] == b'\'') {
+                                // 跳过 JSON 字符串内嵌的转义引号对，避免被误判为值结束引号
+                                j += 2;
+                                continue;
+                            }
+                            if ch == ';' || ch == '&' || ch.is_whitespace() || ch == '"' || ch == '\'' || ch == ',' || ch == '}' || ch == ']' {
                                 break;
                             }
-                            j += 1;
+                            j += ch.len_utf8();
                         }
-                        if j > vstart {
-                            out.push_str(&text[i..vstart]);
-                            out.push_str("<redacted>");
-                            i = j;
-                            matched = true;
+                    }
+                    if j > vstart {
+                        out.push_str(&text[i..vstart]);
+                        if let Some(q) = quote {
+                            out.push(q as char);
                         }
+                        out.push_str("<redacted>");
+                        i = j;
+                        matched = true;
                     }
                 }
                 if matched {
@@ -231,27 +307,52 @@ pub fn redact_secrets(text: &str) -> String {
 }
 
 fn mask_xml_secrets(s: &str) -> String {
-    const TAGS: [&str; 6] = ["Signature", "SecurityToken", "SecretId", "SecretKey", "Token", "Authorization"];
-    let mut cur = s.to_string();
+    // 纯字节 ASCII 大小写不敏感匹配，绝不使用 to_lowercase() 偏移原串（避免 İ 等字符改变字节长度）
+    const TAGS: [&str; 6] = ["signature", "securitytoken", "secretid", "secretkey", "token", "authorization"];
+    fn find_ci(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+        if from > hay.len() || needle.is_empty() || from + needle.len() > hay.len() { return None; }
+        hay[from..].windows(needle.len()).position(|w| w.eq_ignore_ascii_case(needle)).map(|p| from + p)
+    }
+    let mut cur = s.as_bytes().to_vec();
     for tag in TAGS {
-        let open = format!("<{}>", tag);
-        let close = format!("</{}>", tag);
-        let mut out = String::with_capacity(cur.len());
-        let mut rest = cur.as_str();
-        while let Some(p) = rest.find(&open) {
-            out.push_str(&rest[..p]);
-            let after = &rest[p + open.len()..];
-            if let Some(q) = after.find(&close) {
-                out.push_str(&open);
-                out.push_str("<redacted>");
-                out.push_str(&close);
-                rest = &after[q + close.len()..];
-            } else { break; }
+        let needle = format!("<{}", tag).into_bytes();
+        let close_needle = format!("</{}", tag).into_bytes();
+        let mut out: Vec<u8> = Vec::with_capacity(cur.len());
+        let mut pos = 0;
+        while pos < cur.len() {
+            let Some(p) = find_ci(&cur, &needle, pos) else {
+                out.extend_from_slice(&cur[pos..]);
+                pos = cur.len();
+                break;
+            };
+            let after = p + needle.len();
+            if after >= cur.len() || !(cur[after] == b'>' || cur[after].is_ascii_whitespace()) {
+                out.extend_from_slice(&cur[pos..after]);
+                pos = after;
+                continue;
+            }
+            // 开标签内遇到属性含 '>' 引号包裹的情况属极少数，保持简单查找 '>'，并保证 pos 对齐到字符边界
+            let Some(rel_gt) = cur[after..].iter().position(|&b| b == b'>') else {
+                out.extend_from_slice(&cur[pos..]);
+                pos = cur.len();
+                break;
+            };
+            let open_end = after + rel_gt + 1;
+            out.extend_from_slice(&cur[pos..open_end]);
+            if let Some(cpos) = find_ci(&cur, &close_needle, open_end) {
+                out.extend_from_slice(b"<redacted>");
+                let close_gt = cur[cpos..].iter().position(|&b| b == b'>').map(|g| cpos + g + 1).unwrap_or(cur.len());
+                out.extend_from_slice(&cur[cpos..close_gt]);
+                pos = close_gt;
+            } else {
+                out.extend_from_slice(b"<redacted>");
+                pos = cur.len();
+            }
         }
-        out.push_str(rest);
+        // 保证输出仍是合法 UTF-8（仅替换了纯 ASCII 区间，原边界保留）
         cur = out;
     }
-    cur
+    String::from_utf8(cur).unwrap_or_default()
 }
 
 fn mask_phone_numbers(s: &str) -> String {

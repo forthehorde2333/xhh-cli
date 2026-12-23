@@ -11,7 +11,7 @@ pub enum Command {
     Vote { link_id: String, options: String, yes: bool, json: bool },
     Coin { link_id: String, undo: bool, yes: bool, json: bool },
     Limits { json: bool },
-    Post { title: String, text: String, topics: Vec<String>, imgs: Vec<std::path::PathBuf>, link_tag: String, yes: bool, json: bool },
+    Post { title: String, text: String, topics: Vec<String>, imgs: Vec<std::path::PathBuf>, yes: bool, json: bool },
     Upload { paths: Vec<std::path::PathBuf>, yes: bool, json: bool },
     Search {
         q: String,
@@ -357,7 +357,6 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
             let mut text: Option<String> = None;
             let mut topics: Vec<String> = Vec::new();
             let mut imgs: Vec<std::path::PathBuf> = Vec::new();
-            let link_tag = "27".to_string();
             let mut yes = false;
             let mut json = false;
             let mut i = 1;
@@ -376,7 +375,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
             }
             let title = title.ok_or_else(|| err("post 需要 --title"))?;
             let text = text.ok_or_else(|| err("post 需要 --text"))?;
-            Ok(Command::Post { title, text, topics, imgs, link_tag, yes, json })
+            Ok(Command::Post { title, text, topics, imgs, yes, json })
         }
         "vote" => {
             let mut link_id: Option<String> = None;

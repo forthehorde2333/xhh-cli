@@ -85,17 +85,16 @@ pub fn comment_support_form(comment_id: &str, link_id: Option<&str>) -> Vec<(Str
     out
 }
 
-pub async fn comment(client: &Client, form: &[(String, String)]) -> Result<serde_json::Value, ClientError> {
-    client.post_form("/bbs/app/comment/create", &[], form).await
-}
-
-pub async fn like_or_fav(client: &Client, form: &[(String, String)]) -> Result<serde_json::Value, ClientError> {
-    client.post_form("/bbs/app/link/favour", &[], form).await
-}
-
-pub async fn like_comment(client: &Client, form: &[(String, String)]) -> Result<serde_json::Value, ClientError> {
-    client.post_form("/bbs/app/comment/support", &[], form).await
-}
+pub const LINK_TAG: &str = "27";
+pub const ENDPOINT_COMMENT: &str = "/bbs/app/comment/create";
+pub const ENDPOINT_FAVOUR: &str = "/bbs/app/link/favour";
+pub const ENDPOINT_COMMENT_SUPPORT: &str = "/bbs/app/comment/support";
+pub const ENDPOINT_VOTE: &str = "/bbs/app/link/vote";
+pub const ENDPOINT_COIN: &str = "/bbs/app/profile/award/link";
+pub const ENDPOINT_POST: &str = "/bbs/app/api/link/post";
+pub const ENDPOINT_UPLOAD_INFO: &str = "/bbs/app/api/qcloud/cos/upload/info/v2";
+pub const ENDPOINT_UPLOAD_TOKEN: &str = "/bbs/app/api/qcloud/cos/upload/token/v2";
+pub const ENDPOINT_UPLOAD_CALLBACK: &str = "/bbs/app/api/qcloud/cos/upload/callback/v2";
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha1::{Digest, Sha1};
@@ -206,9 +205,18 @@ fn extract_credentials(res: &serde_json::Value) -> Result<(String, String, Strin
 }
 
 pub async fn upload_one(client: &Client, path: &Path, cos_endpoint_override: Option<&str>) -> Result<String, UploadError> {
-    let mime = image_mime(path).map_err(UploadError::Local)?;
-    let bytes = std::fs::read(path).map_err(|e| UploadError::Local(format!("读取图片失败: {}", crate::cookie::redact_secrets(&e.to_string()))))?;
+    let (bytes, mime, w, h) = read_local_image(path).map_err(UploadError::Local)?;
+    upload_one_with_data(client, path, &bytes, mime, w, h, cos_endpoint_override).await
+}
+
+pub fn read_local_image(path: &Path) -> Result<(Vec<u8>, &'static str, u32, u32), String> {
+    let mime = image_mime(path)?;
+    let bytes = std::fs::read(path).map_err(|e| format!("读取图片失败: {}", crate::cookie::redact_secrets(&e.to_string())))?;
     let (w, h) = image_dimensions(&bytes);
+    Ok((bytes, mime, w, h))
+}
+
+pub async fn upload_one_with_data(client: &Client, path: &Path, bytes: &[u8], mime: &str, w: u32, h: u32, cos_endpoint_override: Option<&str>) -> Result<String, UploadError> {
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("image.png").to_string();
     let file_infos = serde_json::json!([{
         "name": name, "mimetype": mime, "fsize": bytes.len(),
@@ -219,7 +227,7 @@ pub async fn upload_one(client: &Client, path: &Path, cos_endpoint_override: Opt
         ("scope".to_string(), "bbs".to_string()),
         ("need_cache".to_string(), "0".to_string()),
     ];
-    let info = client.post_form("/bbs/app/api/qcloud/cos/upload/info/v2", &[], &info_form).await?;
+    let info = client.post_form(ENDPOINT_UPLOAD_INFO, &[], &info_form).await?;
     let keys = info.get("keys").and_then(|v| v.as_array()).ok_or_else(|| UploadError::Local("upload_info 响应缺少 keys".to_string()))?.clone();
     let region = info.get("region").and_then(|v| v.as_str()).unwrap_or("ap-shanghai").to_string();
     let bucket = info.get("bucket").and_then(|v| v.as_str()).ok_or_else(|| UploadError::Local("upload_info 响应缺少 bucket".to_string()))?.to_string();
@@ -230,7 +238,7 @@ pub async fn upload_one(client: &Client, path: &Path, cos_endpoint_override: Opt
         ("keys".to_string(), serde_json::Value::Array(keys.clone()).to_string()),
         ("mimetypes".to_string(), serde_json::to_string(&mimetypes).map_err(|e| e.to_string())?),
     ];
-    let tok = client.post_form("/bbs/app/api/qcloud/cos/upload/token/v2", &[], &tok_form).await.map_err(UploadError::Client)?;
+    let tok = client.post_form(ENDPOINT_UPLOAD_TOKEN, &[], &tok_form).await.map_err(UploadError::Client)?;
     let (sid, skey, token, st, et) = extract_credentials(&tok)?;
     let sign_time = format!("{};{}", st, et);
 
@@ -248,7 +256,7 @@ pub async fn upload_one(client: &Client, path: &Path, cos_endpoint_override: Opt
             .header("Content-Type", mime)
             .header("Authorization", auth)
             .header("x-cos-security-token", &token)
-            .body(bytes.clone())
+            .body(bytes.to_vec())
             .send().await.map_err(|e| UploadError::Local(format!("COS PUT 网络失败: {}", crate::cookie::redact_secrets(&e.to_string()))))?;
         if !resp.status().is_success() {
             let code = resp.status().as_u16();
@@ -261,7 +269,7 @@ pub async fn upload_one(client: &Client, path: &Path, cos_endpoint_override: Opt
         ("is_finished".to_string(), "True".to_string()),
         ("keys".to_string(), serde_json::Value::Array(keys.clone()).to_string()),
     ];
-    let cb = client.post_form("/bbs/app/api/qcloud/cos/upload/callback/v2", &[], &cb_form).await.map_err(UploadError::Client)?;
+    let cb = client.post_form(ENDPOINT_UPLOAD_CALLBACK, &[], &cb_form).await.map_err(UploadError::Client)?;
     cb.get("preview_urls").and_then(|v| v.as_array()).and_then(|a| a.first()).and_then(|v| v.as_str())
         .map(|s| s.to_string())
         .ok_or_else(|| UploadError::Local("upload_callback 未返回 preview_urls[0]".to_string()))
@@ -307,7 +315,7 @@ pub fn post_form_payload(
     topic_ids: &[String],
     uploaded: &[(String, u32, u32)],
 ) -> Result<Vec<(String, String)>, String> {
-    let link_tag = "27";
+    let link_tag = LINK_TAG;
     let title_t = title.trim();
     if title_t.is_empty() { return Err("帖子标题不能为空".to_string()); }
     if body_text.trim().is_empty() { return Err("帖子正文不能为空".to_string()); }
@@ -366,10 +374,6 @@ pub fn check_post_limits(limits: &serde_json::Value, title: &str, text: &str, im
         }
     }
     Ok(())
-}
-
-pub fn envelope_result_pub(env: serde_json::Value) -> Result<serde_json::Value, ClientError> {
-    crate::client::envelope_result(env)
 }
 
 pub fn parse_opt_ids(raw: &str) -> Result<Vec<String>, String> {

@@ -109,7 +109,7 @@ async fn persist_absorbs_set_cookies_even_on_error_responses() {
 #[test]
 fn query_falls_back_to_user_heybox_id_from_cookie() {
     let c = xhh_cli::client::Client::with_cookie_header(Some("user_heybox_id=99988877; user_pkey=PK".to_string()));
-    let jar = xhh_cli::cookie::CookieJar::parse(c.cookie_header().unwrap());
+    let jar = xhh_cli::cookie::CookieJar::parse(&c.cookie_header().unwrap());
     let hbid = jar.get("heybox_id").filter(|s| !s.is_empty()).or_else(|| jar.get("user_heybox_id"));
     assert_eq!(hbid, Some("99988877"));
 }
