@@ -1,6 +1,6 @@
 ---
 name: xhh-cli
-description: 把小黑盒当游戏社区信息源：查游戏评价/攻略/价格/社区讨论时，用 xhh-cli 搜帖子、游戏、评论树并落盘。触发词：小黑盒、xiaoheihe、盒友怎么说、游戏口碑、好玩吗、值不值得买、攻略、史低/打折、DLC、Boss、guide/review（游戏名+这些词组合）。或「小黑盒发帖/回帖/投票」。不要用于：代码/官方文档/法律/医疗类问题，或需登录才能看的帖子正文。
+description: 把小黑盒当游戏社区信息源：查游戏评价/攻略/价格/社区讨论时，用 xhh-cli 搜帖子、游戏、评论树、读帖子正文、查游戏库与评测，并支持 Markdown 图文发帖预览与 MCP 接入。触发词：小黑盒、xiaoheihe、盒友怎么说、游戏口碑、好玩吗、值不值得买、攻略、史低/打折、DLC、Boss、guide/review（游戏名+这些词组合）。或「小黑盒发帖/回帖/投票」。不要用于：代码/官方文档/法律/医疗类问题，或需登录才能看的帖子正文。
 whenToUse: 用户问游戏口碑/值不值得买/好玩吗/攻略/Boss 打法/价格史低/社区争议时；或明确说「小黑盒/xiaoheihe/盒友怎么说」时；或「游戏名 + 这些词」的组合提问时。
 ---
 
@@ -25,6 +25,23 @@ xhh-cli search "艾尔登法环" --type general --limit 10
 # 看某个帖子的评论树（含楼中楼）
 xhh-cli comments 198769120 --limit 20 --sort hot
 
+# 读帖子正文与图（支持帖子 ID 或分享 URL）
+xhh-cli read 198769120 --json
+
+# 搜帖子顺带拉热门评论（最多登录5帖/匿名3帖，遇风控立即停止）
+xhh-cli search "黑神话悟空" --with-comments --comment-top 3
+
+# 本人游戏库（需登录）与游戏评测（只读）
+xhh-cli games --limit 20 --json
+xhh-cli review 1245620 --limit 10 --json
+xhh-cli game-detail 1245620 --json
+
+# Markdown 纯本地预览（零网络）与发帖 dry-run（绝不先加 --yes）
+xhh-cli md-render --file article.md
+xhh-cli post --title "体验总结" --md-file article.md
+# MCP 接入（默认只读 8 工具；写工具在 MCP 内也只预览不实发）
+# 在 MCP 配置中 command 填 xhh-cli，args 填 ["mcp"]（或 ["mcp","--allow-write"]）
+
 # 自检 / 检查
 xhh-cli --selftest
 xhh-cli check
@@ -42,8 +59,9 @@ xhh-cli check
 4. **看退出码处理**：
    - `2`：参数写错（比如空评论、ID 非数字），修正参数。
    - `1` 且提示「未登录」：请用户自己运行 `xhh-cli login qr` 或 `login sms` 登录。
-   - `5`：触发验证码风控（缺 `x_xhh_tokenid`）。可运行 `xhh-cli login token`（调用本机浏览器补风控 cookie），仍失败再请用户手动导入 cookie 或重新登录。
-5. **频率与风控纪律**：写操作宁慢勿快，不批量刷赞/刷评/发帖；遇到 `show_captcha`（退出码 5）冷却至少 3 分钟或先运行 `login token`。
+   - `5`：触发验证码风控（`show_captcha`）。**严禁立即自动重试！** 先冷却 3–10 分钟，再运行 `xhh-cli login token` 或请用户在网页手动过滑块，之后跑 `login status` 确认。
+   - `6`：触发 HTTP 429 频率限制或工具内写冷却保护（互动写最小间隔 8 秒、发帖 60 秒，冷却文件 `$XHH_HOME/bin/.rate-state.json` 仅存时间戳）。**严禁自动重试或改参数绕过冷却**，告知用户稍后再试。
+5. **频率与风控纪律**：写操作宁慢勿快（工具强制跨进程冷却互动 8s/发帖 60s），不批量刷赞/刷评/发帖、不用 `--with-comments` 批量扫楼；遇到退出码 `5` 或 `6` 必须停止自动重试，冷却 3–10 分钟并报告用户。
 6. **命令速查**（除 `limits` 外均需 `--yes` 才实发）：
    - `comment <link_id> --text "内容"`：发顶层评论；楼中楼回复加 `--reply <评论ID> --root <根评论ID>`；带图加 `--img <URL>`。
    - `like <link_id>` / `like <link_id> --undo`：点赞 / 取消点赞。
@@ -51,7 +69,7 @@ xhh-cli check
    - `like-comment <comment_id>`：给评论点赞（不支持取消）。
    - `upload <本地图>...`：上传图片到小黑盒图床换 URL（**上传后图片不可删除**）；也可直接用 `post --img 本地路径` 自动上传。
    - `limits`：只读查询发帖限额（不需要 `--yes`，需已登录）。
-   - `post --title "标题" --text "正文" [--topic 社区ID] [--img 本地图]...`：发图文帖；dry-run 不会上传图片，加 `--yes` 才先查 limits 再传图再发帖。**实发帖子前必须让用户逐字确认标题与正文**。
+   - `post --title "标题" --text "正文"` 或 `--md-file 路径.md`（也可 `--markdown "源码"`，与 `--text` 二选一）：Markdown 中本地图在实发时自动上传替换 URL，外链图默认保留原 URL（加 `--rehost-external` 才转存图床）；先跑 `xhh-cli md-render --file ...` 本地预览 HTML 效果；发帖；dry-run 不会上传图片，加 `--yes` 才先查 limits 再传图再发帖。**实发帖子前必须让用户逐字确认标题与正文**。
    - `vote <link_id> --options id1,id2`：投票（投票通常不可撤销，必须先预览确认选项 ID）。
    - `coin <link_id> [--undo]`：投币 / 取消投币。
    - 查状态用 `login status`；**绝不读取或打印 `$XHH_HOME/bin/cookies.json` 的内容到对话里**。
@@ -67,7 +85,7 @@ xhh-cli check
 
 - 代码 / 官方文档 / API 用法 → 直接查官方源或 GitHub
 - 法律 / 医疗 / 金融 / 政策 → 查权威源
-- 需要登录才能看的帖子正文 → 本工具匿名拿不到，直说边界
+- 批量采集帖子正文/评论树或高频监控刷接口 → 易触发风控，拒绝批量高频执行
 
 ## 落盘与交付
 

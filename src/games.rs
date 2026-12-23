@@ -80,18 +80,18 @@ pub fn parse_game_list(result: &serde_json::Value) -> Vec<OwnedGame> {
 }
 
 pub fn parse_game_reviews(result: &serde_json::Value) -> Vec<GameReview> {
-    find_items(result, &["comments", "list", "items", "data"])
+    find_items(result, &["links", "comments", "list", "items", "data"])
         .into_iter()
         .map(|item| {
             let score = item.get("score").and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
-            let text_raw = item.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let text_raw = item.get("description").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()).or_else(|| item.get("text").and_then(|v| v.as_str())).unwrap_or("");
             let author = item.get("user").and_then(|u| u.get("username")).and_then(|v| v.as_str())
                 .or_else(|| item.get("username").and_then(|v| v.as_str()))
                 .unwrap_or("匿名")
                 .to_string();
             GameReview {
                 comment_id: scalar_to_string(item.get("commentid")).or_else(|| scalar_to_string(item.get("comment_id"))),
-                link_id: scalar_to_string(item.get("link_id")),
+                link_id: scalar_to_string(item.get("linkid")).or_else(|| scalar_to_string(item.get("link_id"))),
                 author,
                 score,
                 text: strip_html_basic(text_raw),

@@ -133,3 +133,21 @@ fn cli_games_review_captcha_exit_5_json() {
         assert_eq!(v["exit_code"], 5);
     }
 }
+
+#[test]
+fn parse_reviews_real_links_structure_with_description_and_linkid() {
+    let v = serde_json::json!({
+        "game_comment_num": 5000,
+        "total_page": 100,
+        "links": [
+            {"linkid": 998877, "appid": 1245620, "title": "很好玩", "description": "老头环<b>神作</b>", "score": 4.5, "up": 12, "down": 1, "create_at": 1700000000, "user": {"username": "测试玩家"}}
+        ]
+    });
+    let r = xhh_cli::games::parse_game_reviews(&v);
+    assert_eq!(r.len(), 1, "must parse result.links: {:?}", r);
+    assert_eq!(r[0].link_id.as_deref(), Some("998877"));
+    assert_eq!(r[0].score, Some(4.5));
+    assert_eq!(r[0].author, "测试玩家");
+    assert_eq!(r[0].text, "老头环神作");
+    assert_eq!(r[0].up, 12);
+}
