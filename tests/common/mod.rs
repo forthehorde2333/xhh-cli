@@ -47,7 +47,7 @@ where
     let requests = Arc::new(Mutex::new(Vec::new()));
     let reqs_clone = Arc::clone(&requests);
     let handle = std::thread::spawn(move || {
-        for (_idx, stream) in listener.incoming().enumerate() {
+        for stream in listener.incoming() {
             let Ok(mut s) = stream else { break };
             let mut buf = Vec::new();
             let mut tmp = [0u8; 1024];
@@ -103,7 +103,7 @@ where
             };
             let (code, extra_headers, body_resp) = handler(resp_idx, &rec_for_cb);
             let reason = match code { 200 => "OK", 400 => "Bad Request", 500 => "Internal Server Error", _ => "OK" };
-            let mut resp = format!("HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n", code, reason, body_resp.as_bytes().len());
+            let mut resp = format!("HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n", code, reason, body_resp.len());
             for (k, v) in extra_headers {
                 resp.push_str(&format!("{}: {}\r\n", k, v));
             }

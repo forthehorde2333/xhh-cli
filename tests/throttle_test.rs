@@ -13,12 +13,45 @@ fn rate_limited_error_exit_code_is_6_and_display_redacts() {
 #[test]
 fn check_write_cooldown_blocks_until_deadline_and_separates_post() {
     let state = RateState { next_write_ts: 1010, next_write_post_ts: 900 };
-    assert_eq!(check_write_cooldown(&state, "/bbs/app/link/favour", 1000, 8), Err(10));
-    assert_eq!(check_write_cooldown(&state, "/bbs/app/link/favour", 1010, 8), Ok(()));
-    assert_eq!(check_write_cooldown(&state, "/bbs/app/api/link/post", 1000, 60), Ok(()));
-    assert_eq!(check_write_cooldown(&state, "/account/login_code/", 1000, 8), Ok(()));
+    assert_eq!(check_write_cooldown(&state, "/bbs/app/link/favour", 1000), Err(10));
+    assert_eq!(check_write_cooldown(&state, "/bbs/app/link/favour", 1010), Ok(()));
+    assert_eq!(check_write_cooldown(&state, "/bbs/app/api/link/post", 1000), Ok(()));
+    assert_eq!(check_write_cooldown(&state, "/account/login_code/", 1000), Ok(()));
     let far = RateState { next_write_ts: 1000 + 999999, next_write_post_ts: 0 };
-    assert_eq!(check_write_cooldown(&far, "/bbs/app/link/favour", 1000, 8), Ok(()));
+    assert_eq!(check_write_cooldown(&far, "/bbs/app/link/favour", 1000), Ok(()));
+}
+
+#[test]
+fn check_write_cooldown_property_window_and_roundtrip() {
+    let ks = [1i64, 8, 60, 86400, 86401];
+    for ep in WRITE_COOLDOWN_ENDPOINTS {
+        for now in [1000i64, 1000 + 86399] {
+            for k in ks {
+                let deadline = now + k;
+                let st = if ep == "/bbs/app/api/link/post" {
+                    RateState { next_write_ts: 0, next_write_post_ts: deadline }
+                } else {
+                    RateState { next_write_ts: deadline, next_write_post_ts: 0 }
+                };
+                let got = check_write_cooldown(&st, ep, now);
+                if k <= 86400 {
+                    assert_eq!(got, Err(k), "ep={} now={} k={}", ep, now, k);
+                } else {
+                    assert_eq!(got, Ok(()), "ep={} now={} k={} should be tolerated", ep, now, k);
+                }
+            }
+        }
+        assert_eq!(check_write_cooldown(&RateState::default(), ep, 1000), Ok(()));
+    }
+    assert_eq!(check_write_cooldown(&RateState { next_write_ts: 99999, next_write_post_ts: 99999 }, "/account/login_code/", 1000), Ok(()));
+    let mut st = RateState::default();
+    record_write_sent_to(&mut st, "/bbs/app/link/favour", 1000, 8);
+    assert_eq!(check_write_cooldown(&st, "/bbs/app/link/favour", 1000), Err(8));
+    assert_eq!(check_write_cooldown(&st, "/bbs/app/api/link/post", 1000), Ok(()));
+    let mut st2 = RateState::default();
+    record_write_sent_to(&mut st2, "/bbs/app/api/link/post", 1000, 60);
+    assert_eq!(check_write_cooldown(&st2, "/bbs/app/api/link/post", 1000), Err(60));
+    assert_eq!(check_write_cooldown(&st2, "/bbs/app/link/favour", 1000), Ok(()));
 }
 
 #[test]

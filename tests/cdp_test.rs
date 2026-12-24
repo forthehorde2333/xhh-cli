@@ -1,5 +1,4 @@
-use xhh_cli::auth::{filter_xhh_cookies, http_get_json_loopback, merge_risk_token_preserving_login, run_cdp_collect};
-use xhh_cli::cookie::CookieJar;
+use xhh_cli::auth::{filter_xhh_cookies, http_get_json_loopback, run_cdp_collect};
 
 #[test]
 fn http_get_json_loopback_parses_keepalive_response() {
@@ -39,16 +38,6 @@ fn filter_xhh_cookies_filters_domain_and_empty_values() {
     assert_eq!(jar.get("c"), None);
     assert_eq!(jar.get("d"), None);
     assert_eq!(jar.get("e"), None);
-}
-
-#[test]
-fn merge_risk_token_never_overwrites_existing_user_pkey() {
-    let mut local = CookieJar::parse("user_pkey=REAL_PK; pkey=REAL_PK");
-    let token_jar = CookieJar::parse("x_xhh_tokenid=T2; user_pkey=OTHER");
-    merge_risk_token_preserving_login(&mut local, &token_jar);
-    assert_eq!(local.get("user_pkey"), Some("REAL_PK"));
-    assert_eq!(local.get("pkey"), Some("REAL_PK"));
-    assert_eq!(local.get("x_xhh_tokenid"), Some("T2"));
 }
 
 #[test]

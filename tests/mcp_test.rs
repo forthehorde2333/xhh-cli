@@ -141,3 +141,42 @@ fn mcp_tools_call_results_and_circuit_breaker() {
     assert!(!r["result"]["content"][0]["text"].as_str().unwrap().contains("PK_MCP_SECRET"));
     drop(stdin); child.wait().unwrap();
 }
+#[test]
+fn circuit_cooldown_secs_thresholds() {
+    assert_eq!(xhh_cli::mcp::cooldown_secs(1), 180);
+    assert_eq!(xhh_cli::mcp::cooldown_secs(2), 600);
+    assert_eq!(xhh_cli::mcp::cooldown_secs(3), 600);
+    assert!(xhh_cli::mcp::is_risk_code(5) && xhh_cli::mcp::is_risk_code(6) && !xhh_cli::mcp::is_risk_code(1));
+}
+
+#[test]
+fn search_with_comments_show_captcha_trips_circuit() {
+    use xhh_cli::client::Client;
+    use xhh_cli::mcp::{McpOptions, McpServer};
+    use serde_json::json;
+    let srv = spawn_mock(|idx, req| {
+        if req.path.contains("general/search") {
+            return (200, vec![], r#"{"status":"ok","result":{"items":[{"type":"link","info":{"linkid":7,"title":"命中"}}],"total":1}}"#.to_string());
+        }
+        if idx == 1 {
+            return (200, vec![], r#"{"status":"show_captcha"}"#.to_string());
+        }
+        (200, vec![], r#"{"status":"ok","result":{"link":{"linkid":7},"comments":[],"total_floor_num":0,"total_page":1}}"#.to_string())
+    });
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let c = Client::with_cookie_and_base_url(None, &srv.base_url);
+        let mut s = McpServer::new(c, McpOptions::default());
+        let req = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{"q":"艾尔登","with_comments":true}}});
+        let r1 = s.handle_rpc(req).await.unwrap();
+        assert_eq!(r1["result"]["isError"], true, "{}", r1);
+        let txt = r1["result"]["content"][0]["text"].as_str().unwrap();
+        let pv: serde_json::Value = serde_json::from_str(txt).expect("partial response must be valid JSON");
+        assert_eq!(pv["partial"], true, "expected partial:true in {}", pv);
+        let calls_after = srv.call_count();
+        let r2 = s.handle_rpc(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search","arguments":{"q":"艾尔登"}}})).await.unwrap();
+        assert_eq!(r2["result"]["isError"], true, "{}", r2);
+        assert!(r2["result"]["content"][0]["text"].as_str().unwrap().contains("冷却"), "{}", r2);
+        assert_eq!(srv.call_count(), calls_after, "circuit must stop network calls");
+    });
+}

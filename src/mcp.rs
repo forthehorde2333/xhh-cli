@@ -5,12 +5,19 @@ use std::time::{Duration, Instant};
 pub const READ_TOOLS: [&str; 8] = ["search", "comments", "read", "games", "review", "game_detail", "login_status", "md_render"];
 pub const WRITE_TOOLS: [&str; 8] = ["comment", "like", "fav", "like_comment", "post_markdown", "upload", "vote", "coin"];
 
+#[derive(Default)]
 pub struct McpOptions {
     pub allow_write: bool,
-    pub max_writes: usize,
 }
-impl Default for McpOptions {
-    fn default() -> Self { Self { allow_write: false, max_writes: 20 } }
+
+/// 风控熔断冷却秒数：首次触发 3 分钟，再次触发 10 分钟。
+pub fn cooldown_secs(trips: u32) -> u64 {
+    if trips >= 2 { 600 } else { 180 }
+}
+
+/// 退出码 5（验证码风控）与 6（频率限制）视为风控信号。
+pub fn is_risk_code(code: u32) -> bool {
+    code == 5 || code == 6
 }
 
 pub struct McpServer {
@@ -18,7 +25,6 @@ pub struct McpServer {
     pub opts: McpOptions,
     pub circuit_until: Option<Instant>,
     pub circuit_trips: u32,
-    pub writes_sent: usize,
 }
 
 fn tool_def(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
@@ -29,7 +35,7 @@ fn u_schema() -> Value { json!({"type":"integer","minimum":0}) }
 
 impl McpServer {
     pub fn new(client: Client, opts: McpOptions) -> Self {
-        Self { client, opts, circuit_until: None, circuit_trips: 0, writes_sent: 0 }
+        Self { client, opts, circuit_until: None, circuit_trips: 0 }
     }
 
     pub fn circuit_remaining_secs(&self) -> u64 {
@@ -41,7 +47,7 @@ impl McpServer {
 
     fn trip_circuit(&mut self) {
         self.circuit_trips += 1;
-        let secs = if self.circuit_trips >= 2 { 600 } else { 180 };
+        let secs = cooldown_secs(self.circuit_trips);
         self.circuit_until = Some(Instant::now() + Duration::from_secs(secs));
     }
 
@@ -107,7 +113,7 @@ impl McpServer {
     fn err_client(&mut self, e: crate::client::ClientError) -> Result<(String, bool), String> {
         let code = e.exit_code();
         let msg = e.to_string();
-        if code == 5 || code == 6 {
+        if is_risk_code(code) {
             self.trip_circuit();
             let rem = self.circuit_remaining_secs();
             return Ok((format!("触发风控/频率限制（退出码 {}）：{}。已进入 MCP 熔断冷却 {} 秒，请人工执行 xhh-cli login token 或手动过滑块处理，切勿重试。", code, msg, rem), true));
@@ -156,11 +162,11 @@ impl McpServer {
                                     Ok(cr) => {
                                         it.top_comments = cr.comments.into_iter().take(top_n).collect();
                                     }
-                                    Err(e) if e.exit_code() == 5 || e.exit_code() == 6 => {
+                                    Err(e) if is_risk_code(e.exit_code()) => {
                                         it.comments_error = Some(e.to_string());
                                         r.partial = Some(true);
                                         let code = e.exit_code();
-                                        if code == 5 || code == 6 { self.trip_circuit(); }
+                                        self.trip_circuit();
                                         return Ok((serde_json::to_string(&json!({"partial": true, "exit_code": code, "results": r})).unwrap_or_default(), true));
                                     }
                                     Err(e) => {
@@ -250,6 +256,7 @@ pub async fn run_mcp_server(opts: McpOptions) -> Result<(), String> {
     let client = Client::with_local_cookie_header(&store::xhh_home());
     let mut server = McpServer::new(client, opts);
     loop {
+        // tokio 未启用 io-std，这里用 block_in_place 阻塞读 stdin；依赖 #[tokio::main] 的多线程 runtime（单线程 runtime 调用会 panic）。
         let line = tokio::task::block_in_place(|| {
             let stdin = std::io::stdin();
             let mut l = String::new();

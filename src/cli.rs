@@ -16,7 +16,7 @@ pub enum Command {
     GameDetail { appid: String, json: bool },
     Read { link_id: String, with_comments: bool, comment_top: u32, json: bool },
     MdRender { file: std::path::PathBuf, json: bool },
-    Mcp { allow_write: bool, max_writes: usize },
+    Mcp { allow_write: bool },
     Post { title: String, text: Option<String>, md_file: Option<std::path::PathBuf>, markdown: bool, rehost_external: bool, topics: Vec<String>, imgs: Vec<std::path::PathBuf>, yes: bool, json: bool },
     Upload { paths: Vec<std::path::PathBuf>, yes: bool, json: bool },
     Search {
@@ -317,18 +317,16 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
         "mcp" => {
             let mut allow_write = false;
             let mut read_only = false;
-            let mut max_writes: usize = 20;
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
                     "--allow-write" => allow_write = true,
                     "--read-only" => read_only = true,
-                    "--max-writes" => { i += 1; max_writes = parse_u32("--max-writes", args.get(i))? as usize; }
                     other => return Err(err(&format!("未知参数 {}", other))),
                 }
                 i += 1;
             }
-            Ok(Command::Mcp { allow_write: allow_write && !read_only, max_writes })
+            Ok(Command::Mcp { allow_write: allow_write && !read_only })
         }
         "md-render" => {
             let mut file: Option<std::path::PathBuf> = None;

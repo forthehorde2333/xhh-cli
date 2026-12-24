@@ -144,7 +144,7 @@ fn anonymous_search_carries_local_cookies_and_captcha_exit_5() {
     let client = xhh_cli::client::Client::with_local_cookie_header(&home);
     assert!(client.cookie_header().unwrap_or_default().as_str().contains("x_xhh_tokenid=risk_token_value_123"));
     let _ = rt.block_on(client.get_json_typed("/bbs/app/api/general/search/v1", &[]));
-    assert!(reqs.lock().unwrap().len() >= 1);
+    assert!(!reqs.lock().unwrap().is_empty());
     cleanup(&home);
 }
 

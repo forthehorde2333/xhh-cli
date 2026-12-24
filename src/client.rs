@@ -142,6 +142,12 @@ pub fn clip_chars(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
 }
 
+/// 统一的频控文案判定，供 request_raw 与 envelope_result 共用。
+/// TODO: 词表暂不扩充，待收集到真实接口频控响应样本后再补充（spec D3）。
+pub(crate) fn is_freq_text(msg: &str) -> bool {
+    msg.contains("操作过于频繁") || msg.contains("请求太频繁") || msg.contains("访问过于频繁")
+}
+
 /// Unwrap a xiaoheihe response envelope into `result` (or the envelope itself if no `result` field).
 pub fn envelope_result(envelope: serde_json::Value) -> Result<serde_json::Value, ClientError> {
     if let Some(obj) = envelope.as_object() {
@@ -153,7 +159,7 @@ pub fn envelope_result(envelope: serde_json::Value) -> Result<serde_json::Value,
         }
         if obj.contains_key("status") && status != "ok" {
             let msg = obj.get("msg").or_else(|| obj.get("message")).and_then(|v| v.as_str()).unwrap_or("");
-            if msg.contains("操作过于频繁") || msg.contains("请求太频繁") || msg.contains("访问过于频繁") {
+            if is_freq_text(msg) {
                 return Err(ClientError::RateLimited(crate::cookie::redact_secrets(msg)));
             }
             let text = if msg.is_empty() { format!("业务失败（status={}）", status) } else { format!("{}（status={}）", msg, status) };
@@ -247,6 +253,9 @@ impl Client {
         for attempt in 0..max_attempts {
             if attempt > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                if !crate::throttle::is_loopback_url(&self.base_url) {
+                    crate::throttle::throttle_request(endpoint).await;
+                }
             }
             let mut req = if method.eq_ignore_ascii_case("POST") {
                 self.http.post(&url).header("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8").body(form.map(form_encode).unwrap_or_default())
@@ -265,8 +274,9 @@ impl Client {
             let resp = match req.send().await {
                 Ok(r) => r,
                 Err(e) => {
-                    last_err = Some(ClientError::Network(format_network_error(e.is_timeout(), &redact_secrets(&e.to_string()))));
-                    if method.eq_ignore_ascii_case("GET") {
+                    let is_timeout = e.is_timeout();
+                    last_err = Some(ClientError::Network(format_network_error(is_timeout, &redact_secrets(&e.to_string()))));
+                    if method.eq_ignore_ascii_case("GET") && is_timeout {
                         continue;
                     }
                     return Err(last_err.unwrap());
@@ -280,8 +290,9 @@ impl Client {
             let text = match resp.text().await {
                 Ok(t) => t,
                 Err(e) => {
+                    let is_timeout = e.is_timeout();
                     last_err = Some(ClientError::Network(format!("读取响应失败: {}", redact_secrets(&e.to_string()))));
-                    if method.eq_ignore_ascii_case("GET") {
+                    if method.eq_ignore_ascii_case("GET") && is_timeout {
                         continue;
                     }
                     return Err(last_err.unwrap());
@@ -301,7 +312,7 @@ impl Client {
                     if code == 429 {
                         return Err(ClientError::RateLimited("触发频率限制 HTTP 429，请冷却 3–10 分钟后再试，切勿立即重试".to_string()));
                     }
-                    if method.eq_ignore_ascii_case("GET") && matches!(code, 502 | 503 | 504) {
+                    if method.eq_ignore_ascii_case("GET") && matches!(code, 502..=504) {
                         continue;
                     }
                     return Err(last_err.unwrap());
@@ -315,7 +326,7 @@ impl Client {
             }
 
             let msg_str = parsed.get("msg").or_else(|| parsed.get("message")).and_then(|m| m.as_str()).unwrap_or("");
-            let freq_hit = msg_str.contains("操作过于频繁") || msg_str.contains("请求太频繁") || msg_str.contains("访问过于频繁");
+            let freq_hit = is_freq_text(msg_str);
             if status.as_u16() == 429 || freq_hit {
                 let clean = if freq_hit { format!("触发频率限制：{}", msg_str) } else { format!("触发频率限制 HTTP 429（{}），请冷却 3–10 分钟后再试", msg_str) };
                 return Err(ClientError::RateLimited(crate::cookie::redact_secrets(&clean)));
@@ -323,7 +334,7 @@ impl Client {
             if !status.is_success() {
                 let detail = if msg_str.is_empty() { format!("HTTP {}", status.as_u16()) } else { format!("HTTP {}: {}", status.as_u16(), msg_str) };
                 last_err = Some(ClientError::Network(redact_secrets(&detail)));
-                if method.eq_ignore_ascii_case("GET") && matches!(status.as_u16(), 502 | 503 | 504) {
+                if method.eq_ignore_ascii_case("GET") && matches!(status.as_u16(), 502..=504) {
                     continue;
                 }
                 return Err(last_err.unwrap());

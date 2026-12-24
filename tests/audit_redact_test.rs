@@ -56,7 +56,7 @@ fn p_redact_never_panics_on_utf8_and_keeps_json_valid() {
             s.push_str(chunks[(next() as usize) % chunks.len()]);
         }
         let out = redact_secrets(&s);
-        assert!(out.is_char_boundary(0) || out.is_ascii() || !out.is_empty() || out.is_empty());
+        assert!(std::str::from_utf8(out.as_bytes()).is_ok(), "redact output must stay valid UTF-8");
     }
 }
 
@@ -109,4 +109,40 @@ fn redact_quoted_complete_property_no_suffix_leak() {
             assert!(!out.contains(seg), "quoted suffix {} leaked: {}", seg, out);
         }
     }
+}
+
+#[test]
+fn redact_property_never_leaks_sensitive_values() {
+    let keys = ["pkey", "user_pkey", "x_xhh_tokenid", "authorization", "secretkey", "token", "phone"];
+    let seps = ["=", ":", "%3D", "%3d"];
+    let mut state: u64 = 0x9e3779b97f4a7c15;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut leaked: Vec<String> = Vec::new();
+    for _ in 0..500 {
+        let key = keys[(next() as usize) % keys.len()];
+        let sep = seps[(next() as usize) % seps.len()];
+        let len = 8 + ((next() as usize) % 5);
+        let alphabet: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+        let mut secret = String::from("SECRET");
+        for _ in 0..len { secret.push(alphabet[(next() as usize) % alphabet.len()] as char); }
+        let mode = (next() as usize) % 6;
+        let input = match mode {
+            0 => format!("{}{}{}", key, sep, secret),
+            1 => format!("\"{}{}{}\"", key, sep, secret),
+            2 => format!("\x27{}{}{}\x27", key, sep, secret),
+            3 => format!("{}{}Bearer {}", key, sep, secret),
+            4 => format!("<{}>{}</{}>", key, secret, key),
+            _ => format!("{}: \"{}\"", key, secret),
+        };
+        let out = redact_secrets(&input);
+        if out.contains(&secret) { leaked.push(format!("mode={} input={} out={}", mode, input, out)); }
+    }
+    assert!(leaked.is_empty(), "sensitive values leaked: {:#?}", leaked);
+    let phone_out = redact_secrets("手机 13800138000 请联系");
+    assert!(!phone_out.contains("13800138000"), "phone leaked: {}", phone_out);
 }

@@ -66,7 +66,7 @@ pub fn write_interval_secs(env: Option<&str>) -> u64 {
 }
 
 /// 检查写冷却；返回 Err(剩余秒数) 表示拦截。异常的未来超 24h 时间戳视为无记录。
-pub fn check_write_cooldown(state: &RateState, endpoint: &str, now: i64, _min_interval_secs: u64) -> Result<(), i64> {
+pub fn check_write_cooldown(state: &RateState, endpoint: &str, now: i64) -> Result<(), i64> {
     if !is_write_cooldown_endpoint(endpoint) {
         return Ok(());
     }

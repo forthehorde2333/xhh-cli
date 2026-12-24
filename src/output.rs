@@ -94,6 +94,7 @@ fn as_str(v: &Value) -> String {
     }
 }
 
+
 fn str_vec(v: &Value) -> Vec<String> {
     v.as_array()
         .map(|a| a.iter().map(as_str).collect())
@@ -239,11 +240,9 @@ pub fn parse_search_value(root: &Value, search_type: &str) -> Result<SearchResul
                         items.push(parse_link_item(info));
                     }
                 }
-                "user" => {
-                    if item_type == "user" || info.get("userid").is_some() {
-                        if let Some(u) = parse_user(info) {
-                            users.push(u);
-                        }
+                "user" if item_type == "user" || info.get("userid").is_some() => {
+                    if let Some(u) = parse_user(info) {
+                        users.push(u);
                     }
                 }
                 _ => {}
@@ -340,5 +339,38 @@ pub fn truncate_note(printed: usize, total: usize, file: &str) -> Option<String>
         Some(format!("仅显示前 {} 条，其余 {} 条见 {}", printed, total - printed, file))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod as_value_tests {
+    use super::*;
+
+    #[test]
+    fn as_i64_and_as_str_on_random_json_never_panic() {
+        let mut state: u64 = 0xabcd_ef01_2345_6789;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let samples = ["123", "-45", "abc", "99999999999999999999999999", "", "中🎉", "1.5"];
+        for _ in 0..500 {
+            let v = match next() % 5 {
+                0 => Value::Null,
+                1 => Value::Bool(next() % 2 == 0),
+                2 => serde_json::json!((next() % 100000) as i64 - 50000),
+                3 => serde_json::json!(samples[(next() as usize) % samples.len()]),
+                _ => serde_json::json!({ "k": [1, "2", null] }),
+            };
+            let a = as_i64(&v);
+            let b = as_i64(&v);
+            assert_eq!(a, b);
+            assert_eq!(as_str(&v), as_str(&v));
+        }
+        assert_eq!(as_i64(&serde_json::json!("42")), 42);
+        assert_eq!(as_str(&serde_json::json!(42)), "42");
+        assert_eq!(as_str(&Value::Null), "");
     }
 }

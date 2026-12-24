@@ -65,7 +65,21 @@ fn safe_name(s: &str) -> String {
 }
 
 fn stamp() -> String {
-    chrono::Local::now().format("%Y%m%d-%H%M%S").to_string()
+    chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string()
+}
+
+/// 在 parent 下原子创建唯一目录：name、name-1、name-2…，避免同秒/同毫秒覆盖已有结果。
+pub fn unique_dir(parent: &Path, name: &str) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    for attempt in 0u32.. {
+        let dir = parent.join(if attempt == 0 { name.to_string() } else { format!("{}-{}", name, attempt) });
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    unreachable!()
 }
 
 pub fn save_search(r: &SearchResult, q: &str) -> Result<PathBuf, String> {
@@ -73,8 +87,7 @@ pub fn save_search(r: &SearchResult, q: &str) -> Result<PathBuf, String> {
 }
 
 pub fn save_search_in(home: &Path, r: &SearchResult, q: &str) -> Result<PathBuf, String> {
-    let dir = home.join(format!("{}-{}-{}", r.r#type, safe_name(q), stamp()));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dir = unique_dir(home, &format!("{}-{}-{}", r.r#type, safe_name(q), stamp()))?;
     let json = serde_json::to_string_pretty(r).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("results.json"), json).map_err(|e| e.to_string())?;
     let mut md = String::new();
@@ -97,8 +110,7 @@ pub fn save_comments(r: &CommentsResult) -> Result<PathBuf, String> {
 }
 
 pub fn save_comments_in(home: &Path, r: &CommentsResult) -> Result<PathBuf, String> {
-    let dir = home.join(format!("comments-{}-{}", r.link_id, stamp()));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dir = unique_dir(home, &format!("comments-{}-{}", r.link_id, stamp()))?;
     let json = serde_json::to_string_pretty(r).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("comments.json"), json).map_err(|e| e.to_string())?;
     Ok(dir)

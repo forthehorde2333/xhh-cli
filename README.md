@@ -148,7 +148,7 @@ $XHH_HOME/comments-<link_id>-<YYYYMMDD-HHMMSS>/
 ## 扩展命令（A/B/C/D）与风控保护
 
 ### 只读查询（无需 `--yes`，部分需登录）
-- **`read <link_id或帖子URL> [--with-comments] [--comment-top N]`**：读取帖子正文与图片/视频列表（走 `/bbs/app/link/tree`，支持 ID 或分享 URL），输出标题、作者、userid、正文、图片、视频、点赞/评论/阅读量、分享链接等字段并自动落盘到结果目录（默认 `D:\Atlas\output\xhh-cli`）下 `read-<link_id>-<时间戳>/post.json`；加 `--with-comments` 会附带热门评论摘要。触发风控退出码 5。
+- **`read <link_id或帖子URL> [--with-comments] [--comment-top N]`**：读取帖子正文与图片/视频列表（走 `/bbs/app/link/tree`，支持 ID 或分享 URL），输出标题、作者、userid、正文、图片、视频、点赞/评论/阅读量、分享链接等字段并自动落盘到结果目录（默认 `D:\Atlas\output\xhh-cli`）下 `read-<link_id>-<时间戳>/post.json`（时间戳精确到毫秒，同毫秒重复调用自动追加 `-1`、`-2` 后缀，不会覆盖已有结果；搜索与评论落盘同样如此）；加 `--with-comments` 会附带热门评论摘要。触发风控退出码 5。
 - **`search "<关键词>" --with-comments [--comment-top N]`**：搜完帖子自动串行拉取每条帖子的热门评论摘要；登录态最多拉前 5 帖，匿名态最多 3 帖并打印风控警告。拉取间隔遵循节流器，非风控失败写入该帖的 `comments_error` 继续；**一旦遇到退出码 5（验证码）或 6（限频）立即停止**，已抓到的部分结果在 `--json` 下带 `partial: true` 输出并退出 5/6。
 - **`games [--offset N] [--limit N]`**：读取**本人登录账号**游戏库（需已登录含 `user_pkey`，未登录退出码 1 且不发网络请求）。
 - **`review <appid>`**（或 `review --game <appid>`）：读取指定游戏的玩家评测列表（只读，无需 `--yes`）。
@@ -168,9 +168,9 @@ $XHH_HOME/comments-<link_id>-<YYYYMMDD-HHMMSS>/
 - `--read-only` 强制只读（即使同时传 `--allow-write`）。协议为换行分隔 JSON-RPC 2.0，EOF（stdin 关闭）时退出码 0。
 
 ### 风控与频率保护规则（全局生效）
-- **GET 重试收紧**：仅网络超时或 HTTP 502/503/504 自动重试 1 次（间隔 800ms）；HTTP 429、4xx、500 普通错误一律**不重试**；任何 `show_captcha` 一律立即返回退出码 5。
+- **GET 重试收紧**：仅网络超时（连接拒绝、服务端断连等非超时网络错误不重试）或 HTTP 502/503/504 自动重试 1 次（间隔 800ms + 重新节流）；HTTP 429、4xx、500 普通错误一律**不重试**；任何 `show_captcha` 一律立即返回退出码 5。
 - **进程内节流**：真实外发请求默认最小间隔 400ms，搜索和 `/bbs/app/link/tree` 最小间隔 1000ms（本地 `127.0.0.1` 测试端点自动豁免）。
-- **跨进程写冷却**：写评论/点赞/收藏/投票/投币默认**最小间隔 8 秒**，发帖 `link/post` **最小间隔 60 秒**（独立计时）。冷却截止时间记录在 `$XHH_HOME/bin/.rate-state.json`（**只存时间戳，不含 cookie/个人信息**）。冷却期内加 `--yes` 实发会被本地拦截并返回**退出码 6**（**0 网络请求发出**）；**不加 `--yes` 的预览不受冷却限制**。可用 `XHH_WRITE_INTERVAL_SECS` 调大间隔（最低 2 秒）。
+- **跨进程写冷却**：写评论/点赞/收藏/投票/投币默认**最小间隔 8 秒**，发帖 `link/post` **最小间隔 60 秒**（独立计时）。冷却截止时间记录在 `$XHH_HOME/bin/.rate-state.json`（**只存时间戳，不含 cookie/个人信息**；这是本地防误触保护、不是安全边界，删除或改短该文件会绕过工具内冷却，风控仍由服务端约束）。冷却期内加 `--yes` 实发会被本地拦截并返回**退出码 6**（**0 网络请求发出**）；**不加 `--yes` 的预览不受冷却限制**。可用 `XHH_WRITE_INTERVAL_SECS` 调大间隔（最低 2 秒）。
 - **MCP 熔断**：MCP 进程内一旦遇到 `show_captcha` 或 429，自动熔断 3 分钟（连续触发延长至 10 分钟），期间除 `md_render`/`login_status` 外的工具直接报错并提示冷却剩余时间，**不向服务器发出任何网络请求**。
 - **处置 SOP**：遇到退出码 5 或 6 → **停止一切自动重试** → 冷却 3–10 分钟 → 必要时运行 `xhh-cli login token` 或网页过滑块 → 先跑 `login status` 确认正常。
 

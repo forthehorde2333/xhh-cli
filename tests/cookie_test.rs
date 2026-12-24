@@ -109,13 +109,4 @@ fn redact_secrets_masks_keys_json_and_phone() {
     assert!(s3.contains("138****8000"), "{}", s3);
 }
 
-#[test]
-fn to_header_percent_encodes_non_ascii_cookie_values() {
-    let mut jar = CookieJar::default();
-    jar.set("nickname", "测试昵称");
-    jar.set("pkey", "abc123");
-    let h = jar.to_header();
-    assert!(h.is_ascii(), "cookie header must be pure ASCII, got {}", h);
-    assert!(h.contains("nickname=%E6%B5%8B%E8%AF%95%E6%98%B5%E7%A7%B0"));
-    assert!(h.contains("pkey=abc123"));
-}
+// to_header 的非 ASCII 编码与幂等性由 tests/audit_cookie_test.rs 的随机往返用例覆盖
