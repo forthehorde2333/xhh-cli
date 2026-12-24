@@ -164,3 +164,40 @@ fn cli_post_markdown_yes_uploads_and_rehost_external_flag() {
     assert_eq!(c2, 0, "{} {}", o2, e2);
     assert!(reqs.lock().unwrap().iter().any(|x| x.contains("copy/image")), "should rehost with flag");
 }
+#[test]
+fn characterization_strip_html_basic_and_html_to_plain_text() {
+    use xhh_cli::post_content::{html_to_plain_text, strip_html_basic};
+    assert_eq!(strip_html_basic("a<br>b"), "ab");
+    assert_eq!(strip_html_basic("x &amp; y &lt;z&gt;"), "x & y <z>");
+    assert_eq!(strip_html_basic("  a   b\t c  "), "a b c");
+    assert_eq!(strip_html_basic("a\u{0}b"), "a\u{0}b");
+    assert_eq!(html_to_plain_text("<p>a<br>b</p><p>c</p>"), "a\nb\nc");
+    assert_eq!(html_to_plain_text("x &amp; y"), "x & y");
+    assert_eq!(html_to_plain_text("<p>  a   b  </p><div>c</div>"), "a b\nc");
+    assert_eq!(html_to_plain_text("<p>a   b</p>\n<div>c &amp; d</div>"), "a b\nc & d");
+}
+
+#[test]
+fn tilde_fence_does_not_render_images() {
+    let md = "~~~\n![x](foo://bar)\n~~~";
+    let r = render_markdown(md, Path::new("."));
+    assert!(r.local_images.is_empty(), "tilde fence image must not be rendered as local image: {:?}", r.local_images);
+    assert!(r.external_images.is_empty(), "tilde fence image must not be treated as external image");
+    assert!(validate_markdown_image_urls(md).is_ok(), "tilde fence content must be skipped by validator");
+}
+
+#[test]
+fn inline_code_image_not_rejected() {
+    let md = "行内 `![x](foo://bar)` 不是图片";
+    assert!(validate_markdown_image_urls(md).is_ok(), "inline code must be skipped by validator");
+    let r = render_markdown(md, Path::new("."));
+    assert!(r.local_images.is_empty() && r.external_images.is_empty(), "inline code must not produce image");
+}
+
+#[test]
+fn ftp_url_rejected_and_not_placeholder() {
+    let md = "![x](ftp://a)";
+    assert!(validate_markdown_image_urls(md).is_err(), "ftp:// must be rejected");
+    let r = render_markdown(md, Path::new("."));
+    assert!(r.local_images.is_empty(), "ftp:// must not become local image placeholder");
+}

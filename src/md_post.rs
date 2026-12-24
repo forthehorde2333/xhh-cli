@@ -24,8 +24,56 @@ pub fn resolve_local_path(url: &str, base_dir: &Path) -> PathBuf {
     if p.is_absolute() { p.to_path_buf() } else { base_dir.join(p) }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageUrlKind {
+    Http,
+    File,
+    LocalPath,
+    Unsupported,
+}
+
+/// 图片 URL 四态分类：http(s) 外链、file://、无协议头本地路径、其他不支持协议（ftp:// 等）。
+pub fn image_url_kind(url: &str) -> ImageUrlKind {
+    let u = url.trim();
+    if u.starts_with("http://") || u.starts_with("https://") {
+        return ImageUrlKind::Http;
+    }
+    if u.starts_with("file://") {
+        return ImageUrlKind::File;
+    }
+    if let Some(pos) = u.find("://") {
+        let scheme = &u[..pos];
+        if scheme.is_empty() {
+            return ImageUrlKind::LocalPath;
+        }
+        if scheme.chars().all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.') {
+            return ImageUrlKind::Unsupported;
+        }
+        return ImageUrlKind::LocalPath;
+    }
+    // Windows 盘符路径（C:\...）不是协议
+    let bytes = u.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return ImageUrlKind::LocalPath;
+    }
+    if u.contains("://") {
+        return ImageUrlKind::Unsupported;
+    }
+    ImageUrlKind::LocalPath
+}
+
 pub fn is_local_image_url(url: &str) -> bool {
-    !(url.starts_with("http://") || url.starts_with("https://"))
+    matches!(image_url_kind(url), ImageUrlKind::LocalPath | ImageUrlKind::File)
+}
+
+/// 围栏行判定：以三个反引号或三个波浪号开头即视为围栏（开/关翻转）。
+fn fence_line(line: &str) -> Option<bool> {
+    let t = line.trim_start();
+    if t.starts_with("```") || t.starts_with("~~~") {
+        Some(true)
+    } else {
+        None
+    }
 }
 
 pub fn validate_local_image_for_md(path: &Path) -> Result<(Vec<u8>, String, u32, u32), String> {
@@ -120,7 +168,12 @@ fn render_inline(s: &str, ctx: &mut RenderCtx, out_text: &mut String, allow_imgs
                         let label: String = chars[lb + 1..cb].iter().collect();
                         let url: String = chars[cb + 2..cp].iter().collect::<String>().trim().to_string();
                         if is_img {
-                            if is_local_image_url(&url) {
+                            if matches!(image_url_kind(&url), ImageUrlKind::Unsupported) {
+                                // 不支持的协议（如 ftp://）原样保留文本，不生成占位符也不进 local_images
+                                let raw_md = format!("![{}]({})", label, url);
+                                html.push_str(&html_escape(&raw_md));
+                                out_text.push_str(&raw_md);
+                            } else if is_local_image_url(&url) {
                                 if !allow_imgs { html.push_str(&html_escape(&format!("![{}]({})", label, url))); out_text.push_str(&format!("![{}]({})", label, url)); }
                                 else {
                                     let resolved = resolve_local_path(&url, &ctx.base_dir);
@@ -228,7 +281,7 @@ pub fn render_markdown(md: &str, base_dir: &Path) -> MarkdownRender {
     for raw_line in md.lines() {
         let line = raw_line.trim_end_matches('\r');
         let trimmed = line.trim();
-        if trimmed.starts_with("```") {
+        if fence_line(line).is_some() {
             if in_code {
                 hb_push_code(&code_lines, &mut html_blocks, &mut plain_blocks);
                 code_lines.clear();
@@ -333,12 +386,19 @@ pub fn build_markdown_post_form(
 pub fn validate_markdown_image_urls(md: &str) -> Result<(), String> {
     let mut in_code_block = false;
     for line in md.lines() {
-        let lt = line.trim();
-        if lt.starts_with("~~~") || lt.starts_with("```") { in_code_block = !in_code_block; continue; }
+        if fence_line(line).is_some() { in_code_block = !in_code_block; continue; }
         if in_code_block { continue; }
+        // 标记行内代码覆盖的字节区间（保持原字节偏移不变）
         let bytes = line.as_bytes();
+        let mut in_inline_code = vec![false; bytes.len()];
+        let mut inside = false;
         for (i, &b) in bytes.iter().enumerate() {
-            if b == b']' && i + 1 < bytes.len() && bytes[i + 1] == b'(' {
+            if b == b'`' { inside = !inside; in_inline_code[i] = true; continue; }
+            in_inline_code[i] = inside;
+        }
+        for (i, &b) in bytes.iter().enumerate() {
+            if in_inline_code[i] { continue; }
+            if b == b']' && i + 1 < bytes.len() && bytes[i + 1] == b'(' && !in_inline_code[i + 1] {
                 let mut j = i;
                 let mut found_open = false;
                 while j > 0 {
@@ -349,11 +409,9 @@ pub fn validate_markdown_image_urls(md: &str) -> Result<(), String> {
                 let rest = &line[i + 2..];
                 let target: String = rest.chars().take_while(|&c| c != ')').collect();
                 let target = target.trim().to_string();
-                if let Some(scheme_pos) = target.find("://") {
-                    let scheme = &target[..scheme_pos];
-                    if scheme != "http" && scheme != "https" && scheme != "file" {
-                        return Err(format!("不支持的图片链接协议 {}://（仅支持 http/https 外链或本地文件路径）: {}", scheme, target));
-                    }
+                if matches!(image_url_kind(&target), ImageUrlKind::Unsupported) {
+                    let scheme = target.find("://").map(|p| &target[..p]).unwrap_or("");
+                    return Err(format!("不支持的图片链接协议 {}://（仅支持 http/https 外链或本地文件路径）: {}", scheme, target));
                 }
             }
         }

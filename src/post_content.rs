@@ -1,5 +1,6 @@
 /// 去 HTML 标签 + 反转义常见 HTML 实体为纯文本（供评测/帖子正文解析共用）。
-pub fn strip_html_basic(s: &str) -> String {
+/// preserve_newlines=false 时把所有空白折叠为单个空格；true 时保留段落换行并逐行 trim。
+fn strip_html_tags(s: &str, preserve_newlines: bool) -> String {
     let mut out = String::with_capacity(s.len());
     let mut in_tag = false;
     let mut last_was_space = false;
@@ -35,8 +36,17 @@ pub fn strip_html_basic(s: &str) -> String {
             }
             if matched { continue; }
         }
+        if preserve_newlines && (ch == '\n' || ch == '\r') {
+            if ch == '\r' && i + 1 < chars.len() && chars[i + 1] == '\n' { i += 1; }
+            if !out.ends_with('\n') { out.push('\n'); }
+            last_was_space = true;
+            i += 1;
+            continue;
+        }
         if ch.is_whitespace() {
-            if !last_was_space {
+            if preserve_newlines && out.ends_with('\n') {
+                // 行首空白跳过
+            } else if !last_was_space {
                 out.push(' ');
                 last_was_space = true;
             }
@@ -46,7 +56,15 @@ pub fn strip_html_basic(s: &str) -> String {
         }
         i += 1;
     }
-    out.trim().to_string()
+    if preserve_newlines {
+        out.split('\n').map(|l| l.trim()).collect::<Vec<_>>().join("\n").trim().to_string()
+    } else {
+        out.trim().to_string()
+    }
+}
+
+pub fn strip_html_basic(s: &str) -> String {
+    strip_html_tags(s, false)
 }
 
 /// 保留段落换行的 HTML 转纯文本版本
@@ -55,20 +73,7 @@ pub fn html_to_plain_text(s: &str) -> String {
         .replace("<br>", "\n").replace("<br/>", "\n").replace("<br />", "\n")
         .replace("</p>", "\n").replace("</div>", "\n").replace("</li>", "\n")
         .replace("</h1>", "\n").replace("</h2>", "\n").replace("</h3>", "\n");
-    // 去标签但保留 \n 行结构
-    let mut out = String::new();
-    let mut in_tag = false;
-    for ch in with_nl.chars() {
-        if ch == '<' { in_tag = true; continue; }
-        if in_tag { if ch == '>' { in_tag = false; } continue; }
-        if ch == '\n' || ch == '\r' {
-            if !out.ends_with('\n') { out.push('\n'); }
-        } else {
-            out.push(ch);
-        }
-    }
-    let cleaned = strip_html_basic(&out.replace('\n', "\u{0}")).replace("\u{0}", "\n");
-    cleaned.split('\n').map(|l| l.trim()).collect::<Vec<_>>().join("\n").trim().to_string()
+    strip_html_tags(&with_nl, true)
 }
 
 use serde::Serialize;
