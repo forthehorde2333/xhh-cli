@@ -394,8 +394,7 @@ fn check_write_gate(endpoint: &str, json: bool) -> Option<ExitCode> {
     let home = home_path();
     let state = xhh_cli::throttle::load_rate_state(&home);
     let now = chrono::Utc::now().timestamp();
-    let interval = write_interval_env();
-    if let Err(rem) = xhh_cli::throttle::check_write_cooldown(&state, endpoint, now, interval) {
+    if let Err(rem) = xhh_cli::throttle::check_write_cooldown(&state, endpoint, now) {
         let msg = format!("距离上次写操作仍在冷却期内（剩余 {} 秒），为避免触发风控请稍后再试（可用 XHH_WRITE_INTERVAL_SECS 调大间隔）", rem);
         let _ = write_json_err(&msg, 6, json, "");
         return Some(ExitCode::from(6));
