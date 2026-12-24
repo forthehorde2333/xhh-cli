@@ -143,6 +143,7 @@ pub fn clip_chars(s: &str, max_chars: usize) -> String {
 }
 
 /// 统一的频控文案判定，供 request_raw 与 envelope_result 共用。
+/// TODO: 词表暂不扩充，待收集到真实接口频控响应样本后再补充（spec D3）。
 pub(crate) fn is_freq_text(msg: &str) -> bool {
     msg.contains("操作过于频繁") || msg.contains("请求太频繁") || msg.contains("访问过于频繁")
 }

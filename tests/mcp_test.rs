@@ -171,7 +171,8 @@ fn search_with_comments_show_captcha_trips_circuit() {
         let r1 = s.handle_rpc(req).await.unwrap();
         assert_eq!(r1["result"]["isError"], true, "{}", r1);
         let txt = r1["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(txt.contains("partial") || txt.contains("冷却") || txt.contains("风控"), "{}", txt);
+        let pv: serde_json::Value = serde_json::from_str(txt).expect("partial response must be valid JSON");
+        assert_eq!(pv["partial"], true, "expected partial:true in {}", pv);
         let calls_after = srv.call_count();
         let r2 = s.handle_rpc(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search","arguments":{"q":"艾尔登"}}})).await.unwrap();
         assert_eq!(r2["result"]["isError"], true, "{}", r2);

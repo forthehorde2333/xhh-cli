@@ -56,24 +56,18 @@ pub fn image_url_kind(url: &str) -> ImageUrlKind {
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         return ImageUrlKind::LocalPath;
     }
-    if u.contains("://") {
-        return ImageUrlKind::Unsupported;
-    }
     ImageUrlKind::LocalPath
 }
 
+/// 是否本地路径图片（不含 file://；渲染器对本地图另判 LocalPath | File）。
 pub fn is_local_image_url(url: &str) -> bool {
-    matches!(image_url_kind(url), ImageUrlKind::LocalPath | ImageUrlKind::File)
+    matches!(image_url_kind(url), ImageUrlKind::LocalPath)
 }
 
-/// 围栏行判定：以三个反引号或三个波浪号开头即视为围栏（开/关翻转）。
-fn fence_line(line: &str) -> Option<bool> {
+/// 围栏行判定：以三个反引号或三个波浪号开头即视为围栏行（开/关翻转）。
+pub fn fence_line(line: &str) -> bool {
     let t = line.trim_start();
-    if t.starts_with("```") || t.starts_with("~~~") {
-        Some(true)
-    } else {
-        None
-    }
+    t.starts_with("```") || t.starts_with("~~~")
 }
 
 pub fn validate_local_image_for_md(path: &Path) -> Result<(Vec<u8>, String, u32, u32), String> {
@@ -173,7 +167,7 @@ fn render_inline(s: &str, ctx: &mut RenderCtx, out_text: &mut String, allow_imgs
                                 let raw_md = format!("![{}]({})", label, url);
                                 html.push_str(&html_escape(&raw_md));
                                 out_text.push_str(&raw_md);
-                            } else if is_local_image_url(&url) {
+                            } else if matches!(image_url_kind(&url), ImageUrlKind::LocalPath | ImageUrlKind::File) {
                                 if !allow_imgs { html.push_str(&html_escape(&format!("![{}]({})", label, url))); out_text.push_str(&format!("![{}]({})", label, url)); }
                                 else {
                                     let resolved = resolve_local_path(&url, &ctx.base_dir);
@@ -281,7 +275,7 @@ pub fn render_markdown(md: &str, base_dir: &Path) -> MarkdownRender {
     for raw_line in md.lines() {
         let line = raw_line.trim_end_matches('\r');
         let trimmed = line.trim();
-        if fence_line(line).is_some() {
+        if fence_line(line) {
             if in_code {
                 hb_push_code(&code_lines, &mut html_blocks, &mut plain_blocks);
                 code_lines.clear();
@@ -386,7 +380,7 @@ pub fn build_markdown_post_form(
 pub fn validate_markdown_image_urls(md: &str) -> Result<(), String> {
     let mut in_code_block = false;
     for line in md.lines() {
-        if fence_line(line).is_some() { in_code_block = !in_code_block; continue; }
+        if fence_line(line) { in_code_block = !in_code_block; continue; }
         if in_code_block { continue; }
         // 标记行内代码覆盖的字节区间（保持原字节偏移不变）
         let bytes = line.as_bytes();

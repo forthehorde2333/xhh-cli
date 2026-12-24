@@ -70,6 +70,7 @@ fn stamp() -> String {
 
 /// 在 parent 下原子创建唯一目录：name、name-1、name-2…，避免同秒/同毫秒覆盖已有结果。
 pub fn unique_dir(parent: &Path, name: &str) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     for attempt in 0u32.. {
         let dir = parent.join(if attempt == 0 { name.to_string() } else { format!("{}-{}", name, attempt) });
         match std::fs::create_dir(&dir) {

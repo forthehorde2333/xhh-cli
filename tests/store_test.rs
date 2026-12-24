@@ -142,3 +142,22 @@ fn same_millisecond_saves_get_distinct_dirs() {
     assert!(c2.join("comments.json").is_file());
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn unique_dir_creates_missing_parent_and_saves_succeed() {
+    let base = tmp_home("missing_parent");
+    let _ = std::fs::remove_dir_all(&base);
+    let nested = base.join("a").join("b");
+    let d = xhh_cli::store::unique_dir(&nested, "item-1").unwrap();
+    assert!(d.is_dir());
+    assert_eq!(d, nested.join("item-1"));
+    // 父目录存在但 save_*_in 的目标父目录首次不存在时也应成功
+    let home2 = base.join("fresh_home");
+    let r = parse_search_response(&fixture("search_link.json"), "link").unwrap();
+    let sd = save_search_in(&home2, &r, "艾尔登法环").unwrap();
+    assert!(sd.join("results.json").is_file());
+    let c = parse_comments_response(&fixture("comments.json")).unwrap();
+    let cd = save_comments_in(&home2.join("nested_comments"), &c).unwrap();
+    assert!(cd.join("comments.json").is_file());
+    let _ = std::fs::remove_dir_all(&base);
+}

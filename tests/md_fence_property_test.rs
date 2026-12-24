@@ -1,5 +1,5 @@
 use std::path::Path;
-use xhh_cli::md_post::{render_markdown, validate_markdown_image_urls};
+use xhh_cli::md_post::{fence_line, render_markdown, validate_markdown_image_urls};
 
 struct XorShift(u64);
 impl XorShift {
@@ -15,11 +15,6 @@ impl XorShift {
 
 const FENCE_TICKS: &str = "```";
 const FENCE_TILDES: &str = "~~~";
-
-fn is_fence_line(line: &str) -> bool {
-    let lt = line.trim_start();
-    lt.starts_with(FENCE_TICKS) || lt.starts_with(FENCE_TILDES)
-}
 
 #[test]
 fn fenced_images_never_render_and_outside_unsupported_protocol_rejected() {
@@ -37,7 +32,7 @@ fn fenced_images_never_render_and_outside_unsupported_protocol_rejected() {
         let mut a_png_outside = false;
         let mut unsupported_outside = false;
         for line in doc.lines() {
-            if is_fence_line(line) {
+            if fence_line(line) {
                 in_fence = !in_fence;
                 continue;
             }
