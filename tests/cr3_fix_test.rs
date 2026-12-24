@@ -92,3 +92,24 @@ fn bmp_and_fake_png_rejected_in_md_local_images() {
     assert_eq!(run_cli(&dir, "http://127.0.0.1:9", &["post", "--title", "T", "--md-file", md_b.to_str().unwrap()]).0, 2, "bmp must be rejected");
     assert_eq!(run_cli(&dir, "http://127.0.0.1:9", &["post", "--title", "T", "--md-file", md_f.to_str().unwrap()]).0, 2, "fake png must be rejected");
 }
+
+#[test]
+fn two_reads_same_second_get_distinct_dirs() {
+    let srv = spawn_mock(|_idx, _req| {
+        (200, vec![], r#"{"status":"ok","result":{"link":{"linkid":777,"title":"测试帖","text":"<p>正文</p>","create_at":1700000000,"up":12,"comment_num":3,"view_num":99,"userid":555,"share_url":"https://x/777","user":{"username":"作者甲"}}}}"#.to_string())
+    });
+    let h = tmp_home("read_twice");
+    let (c1, o1, _) = run_cli(&h, &srv.base_url, &["read", "777", "--json"]);
+    let (c2, o2, _) = run_cli(&h, &srv.base_url, &["read", "777", "--json"]);
+    assert_eq!(c1, 0, "stdout={}", o1);
+    assert_eq!(c2, 0, "stdout={}", o2);
+    let v1: serde_json::Value = serde_json::from_str(&o1).unwrap();
+    let v2: serde_json::Value = serde_json::from_str(&o2).unwrap();
+    let d1 = v1["dir"].as_str().unwrap();
+    let d2 = v2["dir"].as_str().unwrap();
+    assert_ne!(d1, d2, "two reads must get distinct dirs");
+    assert!(d1.contains("read-777-") && d2.contains("read-777-"), "d1={} d2={}", d1, d2);
+    assert!(std::path::Path::new(d1).join("post.json").is_file());
+    assert!(std::path::Path::new(d2).join("post.json").is_file());
+    let _ = std::fs::remove_dir_all(&h);
+}

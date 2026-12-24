@@ -699,14 +699,17 @@ fn main() -> ExitCode {
                                 }
                             }
                         }
-                        // 落盘到 $XHH_HOME/read-<lid>-<时间戳>/post.json
-                        let ts = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
-                        let dir = store::xhh_output_dir().join(format!("read-{}-{}", lid, ts));
-                        let save_res = std::fs::create_dir_all(&dir).and_then(|_| {
+                        // 落盘到 read-<lid>-<毫秒时间戳>/post.json
+                        let ts = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+                        let dir = match store::unique_dir(&store::xhh_output_dir(), &format!("read-{}-{}", lid, ts)) {
+                            Ok(d) => d,
+                            Err(e) => { eprintln!("落盘失败: {}", e); return ExitCode::from(1); }
+                        };
+                        let save_res: Result<(), std::io::Error> = (|| {
                             let mut val = serde_json::to_value(&pc).unwrap_or_default();
                             val["comments"] = comments_val.clone();
                             std::fs::write(dir.join("post.json"), serde_json::to_string_pretty(&val).unwrap_or_default())
-                        });
+                        })();
                         match save_res {
                             Err(e) => { eprintln!("落盘失败: {}", e); return ExitCode::from(1); }
                             Ok(()) => {

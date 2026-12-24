@@ -124,3 +124,21 @@ fn resolve_home_prefers_existing_new_dir_over_legacy_cookie() {
     assert_eq!(got, user_home.join(".xhh-cli"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn same_millisecond_saves_get_distinct_dirs() {
+    let home = tmp_home("same_ms");
+    let r = parse_search_response(&fixture("search_link.json"), "link").unwrap();
+    let d1 = save_search_in(&home, &r, "艾尔登法环").unwrap();
+    let d2 = save_search_in(&home, &r, "艾尔登法环").unwrap();
+    assert_ne!(d1, d2, "two saves in the same second must get distinct dirs");
+    assert!(d1.join("results.json").is_file());
+    assert!(d2.join("results.json").is_file());
+    let c = parse_comments_response(&fixture("comments.json")).unwrap();
+    let c1 = save_comments_in(&home, &c).unwrap();
+    let c2 = save_comments_in(&home, &c).unwrap();
+    assert_ne!(c1, c2, "two comment saves in the same second must get distinct dirs");
+    assert!(c1.join("comments.json").is_file());
+    assert!(c2.join("comments.json").is_file());
+    let _ = std::fs::remove_dir_all(&home);
+}
