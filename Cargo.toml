@@ -1,6 +1,6 @@
 [package]
 name = "xhh-cli"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Xiaoheihe (小黑盒) community CLI: search, login, comments, likes, image upload, posts, votes and coins"
 license = "MIT"
