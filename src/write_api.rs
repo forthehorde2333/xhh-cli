@@ -140,22 +140,18 @@ pub fn image_dimensions(bytes: &[u8]) -> (u32, u32) {
             if i + 2 > bytes.len() { break; }
             let seg_len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
             if seg_len < 2 { break; }
-            if matches!(marker, 0xC0 | 0xC1 | 0xC2 | 0xC3) {
-                if i + 7 <= bytes.len() {
-                    let h = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]) as u32;
-                    let w = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
-                    return (w, h);
-                }
+            if matches!(marker, 0xC0..=0xC3) && i + 7 <= bytes.len() {
+                let h = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]) as u32;
+                let w = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
+                return (w, h);
             }
             i += seg_len;
         }
     }
-    if bytes.len() >= 30 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        if &bytes[12..16] == b"VP8X" {
-            let w = 1 + (bytes[24] as u32 | ((bytes[25] as u32) << 8) | ((bytes[26] as u32) << 16));
-            let h = 1 + (bytes[27] as u32 | ((bytes[28] as u32) << 8) | ((bytes[29] as u32) << 16));
-            return (w, h);
-        }
+    if bytes.len() >= 30 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" && &bytes[12..16] == b"VP8X" {
+        let w = 1 + (bytes[24] as u32 | ((bytes[25] as u32) << 8) | ((bytes[26] as u32) << 16));
+        let h = 1 + (bytes[27] as u32 | ((bytes[28] as u32) << 8) | ((bytes[29] as u32) << 16));
+        return (w, h);
     }
     (0, 0)
 }

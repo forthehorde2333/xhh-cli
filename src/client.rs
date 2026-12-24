@@ -311,7 +311,7 @@ impl Client {
                     if code == 429 {
                         return Err(ClientError::RateLimited("触发频率限制 HTTP 429，请冷却 3–10 分钟后再试，切勿立即重试".to_string()));
                     }
-                    if method.eq_ignore_ascii_case("GET") && matches!(code, 502 | 503 | 504) {
+                    if method.eq_ignore_ascii_case("GET") && matches!(code, 502..=504) {
                         continue;
                     }
                     return Err(last_err.unwrap());
@@ -333,7 +333,7 @@ impl Client {
             if !status.is_success() {
                 let detail = if msg_str.is_empty() { format!("HTTP {}", status.as_u16()) } else { format!("HTTP {}: {}", status.as_u16(), msg_str) };
                 last_err = Some(ClientError::Network(redact_secrets(&detail)));
-                if method.eq_ignore_ascii_case("GET") && matches!(status.as_u16(), 502 | 503 | 504) {
+                if method.eq_ignore_ascii_case("GET") && matches!(status.as_u16(), 502..=504) {
                     continue;
                 }
                 return Err(last_err.unwrap());

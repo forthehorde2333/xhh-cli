@@ -17,16 +17,6 @@ fn format_time(ts: i64) -> String {
         .unwrap_or_else(|| ts.to_string())
 }
 
-#[cfg(test)]
-mod audit_time_tests {
-    #[test]
-    fn format_time_uses_local_timezone() {
-        let ts: i64 = 1704067200;
-        let expect = chrono::DateTime::from_timestamp(ts, 0).unwrap().with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string();
-        assert_eq!(super::format_time(ts), expect);
-    }
-}
-
 fn print_search_human(r: &SearchResult, dir: &std::path::Path) {
     println!("[dir] {}", dir.display());
     println!("命中 {} 条（type={}）", r.total, r.r#type);
@@ -111,7 +101,7 @@ async fn run_login_cmd(cmd: xhh_cli::cli::LoginCommand) -> ExitCode {
             let text = if stdin { auth::read_stdin_all() } else { cookie.unwrap_or_default() };
             match auth::import_cookie_string(&home, &text) {
                 Ok(()) => {
-                    if json { println!("{}", "{\"ok\":true,\"msg\":\"cookie 已导入\"}"); } else { println!("cookie 已导入并保存到 {}", xhh_cli::cookie::cookie_store_path(&home).display().to_string()); }
+                    if json { let msg = r#"{"ok":true,"msg":"cookie 已导入"}"#; println!("{}", msg); } else { println!("cookie 已导入并保存到 {}", xhh_cli::cookie::cookie_store_path(&home).display()); }
                     ExitCode::SUCCESS
                 }
                 Err(e) => { eprintln!("{}", e); ExitCode::from(1) }
@@ -123,14 +113,14 @@ async fn run_login_cmd(cmd: xhh_cli::cli::LoginCommand) -> ExitCode {
                 Ok(()) => {
                     let masked = auth::mask_phone_display(&phone);
                     if json {
-                        println!("{}", serde_json::json!({"ok":true,"msg":format!("验证码已发送至 {}", masked)}).to_string());
+                        println!("{}", serde_json::json!({"ok":true,"msg":format!("验证码已发送至 {}", masked)}));
                     } else {
                         println!("验证码已发送至 {}", masked);
                     }
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    if json { println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()}).to_string()); } else { eprintln!("发送失败: {}", e); }
+                    if json { println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()})); } else { eprintln!("发送失败: {}", e); }
                     ExitCode::from(e.exit_code() as u8)
                 }
             }
@@ -139,7 +129,7 @@ async fn run_login_cmd(cmd: xhh_cli::cli::LoginCommand) -> ExitCode {
             Ok((jar, profile)) => {
                 let nick = profile.get("nickname").and_then(|n| n.as_str()).or_else(|| jar.get("nickname")).unwrap_or("未知");
                 if json {
-                    println!("{}", serde_json::json!({"ok":true,"msg":"登录成功","nickname":nick,"cookie_count":jar.pairs.len()}).to_string());
+                    println!("{}", serde_json::json!({"ok":true,"msg":"登录成功","nickname":nick,"cookie_count":jar.pairs.len()}));
                 } else {
                     println!("登录成功，昵称：{}，cookie 字段数 {}", nick, jar.pairs.len());
                     print_status(&auth::login_status_local(&home), false);
@@ -147,7 +137,7 @@ async fn run_login_cmd(cmd: xhh_cli::cli::LoginCommand) -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                if json { println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()}).to_string()); } else { eprintln!("登录失败: {}", e); }
+                if json { println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()})); } else { eprintln!("登录失败: {}", e); }
                 ExitCode::from(e.exit_code() as u8)
             }
         },
@@ -155,7 +145,7 @@ async fn run_login_cmd(cmd: xhh_cli::cli::LoginCommand) -> ExitCode {
             let phone = auth::read_stdin_line("请输入手机号: ");
             let client = Client::new();
             if let Err(e) = auth::sms_send(&client, &phone).await {
-                if json { println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()}).to_string()); } else { eprintln!("发送失败: {}", e); }
+                if json { println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()})); } else { eprintln!("发送失败: {}", e); }
                 return ExitCode::from(e.exit_code() as u8);
             }
             eprintln!("验证码已发送至 {}", auth::mask_phone_display(&phone));
@@ -167,14 +157,14 @@ async fn run_login_cmd(cmd: xhh_cli::cli::LoginCommand) -> ExitCode {
                 Ok((jar, profile)) => {
                     let nick = profile.get("nickname").and_then(|n| n.as_str()).unwrap_or("未知");
                     if json {
-                        println!("{}", serde_json::json!({"ok":true,"msg":"登录成功","nickname":nick,"cookie_count":jar.pairs.len()}).to_string());
+                        println!("{}", serde_json::json!({"ok":true,"msg":"登录成功","nickname":nick,"cookie_count":jar.pairs.len()}));
                     } else {
                         println!("登录成功，昵称：{}，cookie 字段数 {}", nick, jar.pairs.len());
                     }
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    if json { println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()}).to_string()); } else { eprintln!("登录失败: {}", e); }
+                    if json { println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()})); } else { eprintln!("登录失败: {}", e); }
                     ExitCode::from(e.exit_code() as u8)
                 }
             }
@@ -194,7 +184,7 @@ async fn run_login_cmd(cmd: xhh_cli::cli::LoginCommand) -> ExitCode {
                         return ExitCode::from(1);
                     }
                     if json {
-                        println!("{}", serde_json::json!({"ok":true,"msg":"两步验证成功，登录完成","cookie_count":jar.pairs.len()}).to_string());
+                        println!("{}", serde_json::json!({"ok":true,"msg":"两步验证成功，登录完成","cookie_count":jar.pairs.len()}));
                     } else {
                         println!("两步验证成功，登录完成");
                         print_status(&auth::login_status_local(&home), false);
@@ -202,7 +192,7 @@ async fn run_login_cmd(cmd: xhh_cli::cli::LoginCommand) -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    if json { println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()}).to_string()); } else { eprintln!("两步验证失败: {}", e); }
+                    if json { println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()})); } else { eprintln!("两步验证失败: {}", e); }
                     ExitCode::from(e.exit_code() as u8)
                 }
             }
@@ -213,14 +203,14 @@ async fn run_login_cmd(cmd: xhh_cli::cli::LoginCommand) -> ExitCode {
             match res {
                 Ok(Ok(jar)) => {
                     if json {
-                        println!("{}", serde_json::json!({"ok":true,"msg":"已获取风控 cookie","has_x_xhh_tokenid":true,"has_user_pkey":jar.has_user_pkey()}).to_string());
+                        println!("{}", serde_json::json!({"ok":true,"msg":"已获取风控 cookie","has_x_xhh_tokenid":true,"has_user_pkey":jar.has_user_pkey()}));
                     } else {
                         println!("已获取风控 cookie 并保存（user_pkey 保持原状: {}）", jar.has_user_pkey());
                     }
                     ExitCode::SUCCESS
                 }
                 Ok(Err(e)) => {
-                    if json { println!("{}", serde_json::json!({"ok":false,"msg":e}).to_string()); } else { eprintln!("{}", e); }
+                    if json { println!("{}", serde_json::json!({"ok":false,"msg":e})); } else { eprintln!("{}", e); }
                     ExitCode::from(1)
                 }
                 Err(e) => { eprintln!("login token 执行异常: {}", e); ExitCode::from(1) }
@@ -263,7 +253,7 @@ async fn run_login_qr(home: &std::path::Path, timeout_override: u64, json: bool)
                     let nick = info.get("nickname").or_else(|| info.get("profile").and_then(|p| p.get("nickname"))).and_then(|n| n.as_str()).unwrap_or("未知");
                     let hbid = info.get("heybox_id").or_else(|| info.get("account_detail").and_then(|d| d.get("userid"))).map(|v| match v { serde_json::Value::String(s) => s.clone(), o => o.to_string() }).unwrap_or_default();
                     if json {
-                        println!("{}", serde_json::json!({"ok":true,"msg":"登录成功","nickname":nick,"heybox_id":hbid,"cookie_count":jar.pairs.len()}).to_string());
+                        println!("{}", serde_json::json!({"ok":true,"msg":"登录成功","nickname":nick,"heybox_id":hbid,"cookie_count":jar.pairs.len()}));
                     } else {
                         println!("\n登录成功，昵称：{}", nick);
                         print_status(&auth::login_status_local(home), false);
@@ -316,7 +306,7 @@ fn print_write_result(r: &xhh_cli::write_api::WriteResult, json: bool) {
         return;
     }
     if r.dry_run {
-        println!("[预览 dry_run: true] 动作 {} —— {}（{}）", r.action, r.msg, "加 --yes 才会真正执行");
+        println!("[预览 dry_run: true] 动作 {} —— {}（加 --yes 才会真正执行）", r.action, r.msg);
         if let Some(lid) = &r.link_id { println!("  目标帖子 link_id: {}", lid); }
         if let Some(cid) = &r.comment_id { println!("  目标评论 comment_id: {}", cid); }
         let fields: Vec<(String, String)> = r.preview.as_array().map(|arr| {
@@ -338,7 +328,7 @@ fn load_login_client(home: &std::path::Path, json: bool) -> Result<(xhh_cli::coo
     if !jar.has_user_pkey() {
         let msg = "未登录，请先运行 xhh-cli login qr 或 login send 完成登录";
         if json {
-            println!("{}", serde_json::json!({"ok":false,"msg":msg,"exit_code":1}).to_string());
+            println!("{}", serde_json::json!({"ok":false,"msg":msg,"exit_code":1}));
         } else {
             eprintln!("{}", msg);
         }
@@ -351,7 +341,7 @@ fn load_login_client(home: &std::path::Path, json: bool) -> Result<(xhh_cli::coo
 fn write_json_err(msg: &str, code: u32, json: bool, stderr_prefix: &str) -> ExitCode {
     let clean = xhh_cli::cookie::redact_secrets(msg);
     if json {
-        println!("{}", serde_json::json!({"ok":false,"msg":clean,"exit_code":code}).to_string());
+        println!("{}", serde_json::json!({"ok":false,"msg":clean,"exit_code":code}));
     } else {
         eprintln!("{}{}", stderr_prefix, clean);
     }
@@ -361,7 +351,7 @@ fn write_json_err(msg: &str, code: u32, json: bool, stderr_prefix: &str) -> Exit
 fn client_err_exit(e: xhh_cli::client::ClientError, json: bool) -> ExitCode {
     let code = e.exit_code();
     let msg = e.to_string();
-    let _ = write_json_err(&msg, code as u32, json, "");
+    let _ = write_json_err(&msg, code, json, "");
     if !json && code == 5 {
         eprintln!("提示：先运行 xhh-cli login token 补风控 cookie 或人工过滑块，冷却 3–10 分钟后再试（本工具不会自动重发）");
     } else if !json && code == 6 {
@@ -439,7 +429,7 @@ async fn run_write_cmd(cmd: &Command) -> ExitCode {
     let preview_pairs: Vec<serde_json::Value> = form.iter().map(|(k, v)| serde_json::json!([k, v])).collect();
     let preview_val = serde_json::Value::Array(preview_pairs);
     if !yes {
-        let f3_note = low_quality_hint(&form.iter().find(|(k, _)| k == "text").map(|(_, v)| v.as_str()).unwrap_or("")).map(|s| format!("（{}）", s)).unwrap_or_default();
+        let f3_note = low_quality_hint(form.iter().find(|(k, _)| k == "text").map(|(_, v)| v.as_str()).unwrap_or("")).map(|s| format!("（{}）", s)).unwrap_or_default();
         let msg = format!("{} 预览：加 --yes 才会发送{}", action, f3_note);
         print_write_result(&w::WriteResult { action: action.into(), dry_run: true, ok: true, link_id: link_id_opt.clone(), comment_id: comment_id_opt.clone(), preview: preview_val, msg }, json);
         return ExitCode::SUCCESS;
@@ -498,7 +488,7 @@ fn main() -> ExitCode {
             Command::Games { offset, limit, json } => {
                 let home = home_path();
                 let jar = xhh_cli::cookie::load_store(&home);
-                if jar.get("user_pkey").map(|s| !s.is_empty()).unwrap_or(false) == false {
+                if !jar.get("user_pkey").map(|s| !s.is_empty()).unwrap_or(false) {
                     return write_json_err("未登录，请先运行 xhh-cli login qr 完成登录", 1, json, "");
                 }
                 let client = Client::with_local_cookie_header(&home);
@@ -558,7 +548,7 @@ fn main() -> ExitCode {
             Command::Logout { all, json } => {
                 match auth::logout_local(&home_path(), all) {
                     Ok(()) => {
-                        if json { println!("{}", "{\"ok\":true,\"msg\":\"已清除本机登录 cookie\"}"); } else { println!("已清除本机登录 cookie{}\n（仅清除本地保存，不影响服务端会话）", if all { "（含风控 token 与待验证状态）" } else { "（保留风控 token）" }); }
+                        if json { let msg = r#"{"ok":true,"msg":"已清除本机登录 cookie"}"#; println!("{}", msg); } else { println!("已清除本机登录 cookie{}\n（仅清除本地保存，不影响服务端会话）", if all { "（含风控 token 与待验证状态）" } else { "（保留风控 token）" }); }
                         ExitCode::SUCCESS
                     }
                     Err(e) => { eprintln!("{}", e); ExitCode::from(1) }
@@ -704,13 +694,13 @@ fn main() -> ExitCode {
                             Ok(d) => d,
                             Err(e) => { eprintln!("落盘失败: {}", e); return ExitCode::from(1); }
                         };
-                        let save_res: Result<(), std::io::Error> = (|| {
+                        let save_res: Result<(), std::io::Error> = {
                             let mut val = serde_json::to_value(&pc).unwrap_or_default();
                             val["comments"] = comments_val.clone();
                             std::fs::write(dir.join("post.json"), serde_json::to_string_pretty(&val).unwrap_or_default())
-                        })();
+                        };
                         match save_res {
-                            Err(e) => { eprintln!("落盘失败: {}", e); return ExitCode::from(1); }
+                            Err(e) => { eprintln!("落盘失败: {}", e); ExitCode::from(1) }
                             Ok(()) => {
                                 if json {
                                     let mut v = serde_json::to_value(&pc).unwrap_or_default();
@@ -929,7 +919,7 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
                 match w::upload_one_with_data(&client, p, b, mime, *w, *h, std::env::var("XHH_COS_BASE_URL_OVERRIDE").ok().as_deref()).await {
                     Ok(u) => uploaded.push((u, *w, *h)),
                     Err(e) => {
-                        let code = e.exit_code() as u32;
+                        let code = e.exit_code();
                         return write_json_err(&e.to_string(), code, json, "上传图片失败: ");
                     }
                 }
@@ -1020,7 +1010,7 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
             match w::upload_one(&client, &im.path, cos_ov.as_deref()).await {
                 Ok(u) => uploaded_local.push((im.path.clone(), u)),
                 Err(e) => {
-                    let code = e.exit_code() as u32;
+                    let code = e.exit_code();
                     return write_json_err(&e.to_string(), code, json, "上传正文图片失败: ");
                 }
             }
@@ -1037,7 +1027,7 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
             match w::upload_one_with_data(&client, p, b, mime, *iw, *ih, cos_ov.as_deref()).await {
                 Ok(u) => extra_uploaded.push((u, *iw, *ih)),
                 Err(e) => {
-                    let code = e.exit_code() as u32;
+                    let code = e.exit_code();
                     return write_json_err(&e.to_string(), code, json, "上传 --img 图片失败: ");
                 }
             }
@@ -1049,7 +1039,7 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
                 match w::rehost_external_image(&client, url).await {
                     Ok(new_url) => external_map.push((url.clone(), new_url)),
                     Err(e) => {
-                        let code = e.exit_code() as u32;
+                        let code = e.exit_code();
                         return write_json_err(&e.to_string(), code, json, "外链图片转存失败（未发帖）: ");
                     }
                 }
@@ -1075,10 +1065,12 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
     }).await
 }
 
+type VoteCoinSpec<'a> = (&'a str, &'a str, &'a str, Result<Vec<(String, String)>, String>, bool, bool);
+
 async fn run_vote_coin_cmd(cmd: &Command) -> ExitCode {
     use xhh_cli::write_api as w;
     let home = home_path();
-    let (action, endpoint, link_id, form_res, yes, json): (&str, &str, &str, Result<Vec<(String, String)>, String>, bool, bool) = match cmd {
+    let (action, endpoint, link_id, form_res, yes, json): VoteCoinSpec = match cmd {
         Command::Vote { link_id, options, yes, json } => {
             match w::parse_opt_ids(options) {
                 Ok(ids) => ("vote", w::ENDPOINT_VOTE, link_id.as_str(), w::vote_form(link_id, &ids), *yes, *json),
@@ -1110,5 +1102,15 @@ async fn run_vote_coin_cmd(cmd: &Command) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => { if e.exit_code() != 5 && e.exit_code() != 6 { record_write_sent(endpoint); } client_err_exit(e, json) },
+    }
+}
+
+#[cfg(test)]
+mod audit_time_tests {
+    #[test]
+    fn format_time_uses_local_timezone() {
+        let ts: i64 = 1704067200;
+        let expect = chrono::DateTime::from_timestamp(ts, 0).unwrap().with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string();
+        assert_eq!(super::format_time(ts), expect);
     }
 }

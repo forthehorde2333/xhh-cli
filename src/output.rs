@@ -239,11 +239,9 @@ pub fn parse_search_value(root: &Value, search_type: &str) -> Result<SearchResul
                         items.push(parse_link_item(info));
                     }
                 }
-                "user" => {
-                    if item_type == "user" || info.get("userid").is_some() {
-                        if let Some(u) = parse_user(info) {
-                            users.push(u);
-                        }
+                "user" if item_type == "user" || info.get("userid").is_some() => {
+                    if let Some(u) = parse_user(info) {
+                        users.push(u);
                     }
                 }
                 _ => {}

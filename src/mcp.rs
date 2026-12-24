@@ -5,11 +5,9 @@ use std::time::{Duration, Instant};
 pub const READ_TOOLS: [&str; 8] = ["search", "comments", "read", "games", "review", "game_detail", "login_status", "md_render"];
 pub const WRITE_TOOLS: [&str; 8] = ["comment", "like", "fav", "like_comment", "post_markdown", "upload", "vote", "coin"];
 
+#[derive(Default)]
 pub struct McpOptions {
     pub allow_write: bool,
-}
-impl Default for McpOptions {
-    fn default() -> Self { Self { allow_write: false } }
 }
 
 /// 风控熔断冷却秒数：首次触发 3 分钟，再次触发 10 分钟。

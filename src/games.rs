@@ -121,8 +121,8 @@ pub fn parse_game_detail(value: &serde_json::Value) -> GameDetailSummary {
             if let Some(o) = it.as_object() {
                 let label = o.get("key").or_else(|| o.get("label")).or_else(|| o.get("title")).and_then(|v| v.as_str()).unwrap_or("");
                 let val = o.get("value").and_then(|v| v.as_str()).map(|s| s.to_string()).unwrap_or_default();
-                if label.contains("开发商") || label.contains("开发") { if dev.is_none() { dev = Some(val.clone()); } }
-                if label.contains("发行") || label.contains("发售") { if rel.is_none() { rel = Some(val.clone()); } }
+                if (label.contains("开发商") || label.contains("开发")) && dev.is_none() { dev = Some(val.clone()); }
+                if (label.contains("发行") || label.contains("发售")) && rel.is_none() { rel = Some(val.clone()); }
             } else if let Some(s) = it.as_str() {
                 if dev.is_none() { dev = Some(s.to_string()); }
             }

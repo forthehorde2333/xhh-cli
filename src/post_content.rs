@@ -250,7 +250,7 @@ pub fn parse_post_content(link: &serde_json::Value, link_id: &str) -> PostConten
         else { "text".to_string() };
     let mut text = text_parts.into_iter().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join("\n");
     if text.trim().is_empty() {
-        if let Some(desc) = link.get("description").and_then(|v| v.as_str()).map(|s| html_to_plain_text(s)).filter(|s| !s.trim().is_empty()) {
+        if let Some(desc) = link.get("description").and_then(|v| v.as_str()).map(html_to_plain_text).filter(|s| !s.trim().is_empty()) {
             text = format!("{}\n\n（提示：该帖子类型未下发完整正文 text，以上为摘要，完整内容可见 share_url）", desc);
         }
     }

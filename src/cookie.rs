@@ -322,7 +322,6 @@ fn mask_xml_secrets(s: &str) -> String {
         while pos < cur.len() {
             let Some(p) = find_ci(&cur, &needle, pos) else {
                 out.extend_from_slice(&cur[pos..]);
-                pos = cur.len();
                 break;
             };
             let after = p + needle.len();
@@ -334,7 +333,6 @@ fn mask_xml_secrets(s: &str) -> String {
             // 开标签内遇到属性含 '>' 引号包裹的情况属极少数，保持简单查找 '>'，并保证 pos 对齐到字符边界
             let Some(rel_gt) = cur[after..].iter().position(|&b| b == b'>') else {
                 out.extend_from_slice(&cur[pos..]);
-                pos = cur.len();
                 break;
             };
             let open_end = after + rel_gt + 1;

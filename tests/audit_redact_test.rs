@@ -115,7 +115,6 @@ fn redact_quoted_complete_property_no_suffix_leak() {
 fn redact_property_never_leaks_sensitive_values() {
     let keys = ["pkey", "user_pkey", "x_xhh_tokenid", "authorization", "secretkey", "token", "phone"];
     let seps = ["=", ":", "%3D", "%3d"];
-    let wrappers = ["", "\"", "\x27"];
     let mut state: u64 = 0x9e3779b97f4a7c15;
     let mut next = || {
         state ^= state << 13;
