@@ -147,11 +147,6 @@ pub fn load_store(home: &Path) -> CookieJar {
     jar
 }
 
-fn save_store_lock() -> &'static std::sync::Mutex<()> {
-    static L: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-    L.get_or_init(|| std::sync::Mutex::new(()))
-}
-
 pub fn save_store(home: &Path, jar: &CookieJar, meta: Option<&serde_json::Value>) -> Result<(), String> {
     let dir = home.join("bin");
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建凭据目录失败: {}", e))?;
@@ -254,7 +249,7 @@ pub fn redact_secrets(text: &str) -> String {
                     if quote.is_some() {
                         j += 1; // 跳过起始引号，替换文本包含起始与闭合引号之间全部内容
                     }
-                    if key == "authorization" && j + 7 <= b.len() && b[j..j + 7].eq_ignore_ascii_case(b"bearer ") {
+                    if j + 7 <= b.len() && b[j..j + 7].eq_ignore_ascii_case(b"bearer ") {
                         j += 7;
                     }
                     while j < b.len() {
@@ -313,7 +308,7 @@ pub fn redact_secrets(text: &str) -> String {
 
 fn mask_xml_secrets(s: &str) -> String {
     // 纯字节 ASCII 大小写不敏感匹配，绝不使用 to_lowercase() 偏移原串（避免 İ 等字符改变字节长度）
-    const TAGS: [&str; 6] = ["signature", "securitytoken", "secretid", "secretkey", "token", "authorization"];
+    const TAGS: [&str; 10] = ["signature", "securitytoken", "secretid", "secretkey", "token", "authorization", "user_pkey", "x_xhh_tokenid", "pkey", "phone"];
     fn find_ci(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
         if from > hay.len() || needle.is_empty() || from + needle.len() > hay.len() { return None; }
         hay[from..].windows(needle.len()).position(|w| w.eq_ignore_ascii_case(needle)).map(|p| from + p)
