@@ -87,3 +87,22 @@ async fn p_captcha_matrix_all_methods_and_no_get_retry() {
         assert_eq!(r4.unwrap_err().exit_code(), 5, "comments status {}", st);
     }
 }
+
+#[test]
+fn search_and_comments_json_error_does_not_duplicate_stderr() {
+    let srv = spawn_mock(|_, _| (200, vec![], r#"{"status":"show_captcha"}"#.to_string()));
+    for args in [vec!["search", "q", "--json"], vec!["comments", "123", "--json"]] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_xhh-cli"))
+            .env("XHH_HOME", std::env::temp_dir().join(format!("xhh-errjson-{}", std::process::id())))
+            .env("XHH_API_BASE_URL", &srv.base_url)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(5), "args={:?}", args);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let v: serde_json::Value = serde_json::from_str(stdout.trim()).expect("stdout must be single JSON");
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["exit_code"], 5);
+        assert!(out.stderr.is_empty(), "stderr must be empty in --json mode, got: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}

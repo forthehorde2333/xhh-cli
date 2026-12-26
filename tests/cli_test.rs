@@ -84,3 +84,15 @@ fn unknown_command_is_param_error() {
     let e = parse_args(&args(&["nope"])).unwrap_err();
     assert_eq!(e.code, 2);
 }
+
+#[test]
+fn value_flag_does_not_swallow_next_flag() {
+    let e1 = parse_args(&args(&["like-comment", "123", "--link", "--yes"])).unwrap_err();
+    assert_eq!(e1.code, 2, "{}", e1.message);
+    let e2 = parse_args(&args(&["search", "q", "--sort-filter", "--json"])).unwrap_err();
+    assert_eq!(e2.code, 2, "{}", e2.message);
+    match parse_args(&args(&["post", "--title", "t", "--text", "-- 分割线"])).unwrap() {
+        Command::Post { text, .. } => assert_eq!(text.as_deref(), Some("-- 分割线")),
+        other => panic!("unexpected {:?}", other),
+    }
+}

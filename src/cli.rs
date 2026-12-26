@@ -75,7 +75,7 @@ fn err(msg: &str) -> ArgError {
 }
 
 fn parse_u32(flag: &str, v: Option<&String>) -> Result<u32, ArgError> {
-    let s = v.ok_or_else(|| err(&format!("{} 缺少参数值", flag)))?;
+    let s = v.filter(|x| !x.starts_with("--")).ok_or_else(|| err(&format!("{} 缺少参数值", flag)))?;
     s.parse::<u32>().map_err(|_| err(&format!("{} 需要非负整数，收到 {}", flag, s)))
 }
 
@@ -200,9 +200,9 @@ fn parse_interact_args(args: &[String]) -> Result<Command, ArgError> {
             "--text" if cmd_name == "comment" => { i += 1; text = Some(args.get(i).ok_or_else(|| err("--text 缺少参数值"))?.clone()); }
             "--reply" if cmd_name == "comment" => { i += 1; reply = Some(args.get(i).ok_or_else(|| err("--reply 缺少参数值"))?.clone()); }
             "--root" if cmd_name == "comment" => { i += 1; root = Some(args.get(i).ok_or_else(|| err("--root 缺少参数值"))?.clone()); }
-            "--img" if cmd_name == "comment" => { i += 1; imgs.push(args.get(i).ok_or_else(|| err("--img 缺少参数值"))?.clone()); }
-            "--folder" if cmd_name == "fav" => { i += 1; folder = Some(args.get(i).ok_or_else(|| err("--folder 缺少参数值"))?.clone()); }
-            "--link" if cmd_name == "like-comment" => { i += 1; link = Some(args.get(i).ok_or_else(|| err("--link 缺少参数值"))?.clone()); }
+            "--img" if cmd_name == "comment" => { i += 1; imgs.push(args.get(i).filter(|v| !v.starts_with("--")).ok_or_else(|| err("--img 缺少参数值"))?.clone()); }
+            "--folder" if cmd_name == "fav" => { i += 1; folder = Some(args.get(i).filter(|v| !v.starts_with("--")).ok_or_else(|| err("--folder 缺少参数值"))?.clone()); }
+            "--link" if cmd_name == "like-comment" => { i += 1; link = Some(args.get(i).filter(|v| !v.starts_with("--")).ok_or_else(|| err("--link 缺少参数值"))?.clone()); }
             "--undo" if matches!(cmd_name, "like" | "fav") => undo = true,
             "--undo" if cmd_name == "like-comment" => return Err(err("评论点赞（like-comment）暂不支持取消")),
             "--yes" => yes = true,
@@ -334,7 +334,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
-                    "--file" => { i += 1; file = Some(std::path::PathBuf::from(args.get(i).ok_or_else(|| err("--file 缺少路径"))?)); }
+                    "--file" => { i += 1; file = Some(std::path::PathBuf::from(args.get(i).filter(|v| !v.starts_with("--")).ok_or_else(|| err("--file 缺少路径"))?)); }
                     "--json" => json = true,
                     other => return Err(err(&format!("未知参数 {}", other))),
                 }
@@ -400,7 +400,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
                 match args[i].as_str() {
                     "--type" => {
                         i += 1;
-                        let v = args.get(i).ok_or_else(|| err("--type 缺少参数值"))?;
+                        let v = args.get(i).filter(|v| !v.starts_with("--")).ok_or_else(|| err("--type 缺少参数值"))?;
                         if !matches!(v.as_str(), "link" | "game" | "user" | "general") {
                             return Err(err(&format!("--type 只能是 link|game|user|general，收到 {}", v)));
                         }
@@ -410,12 +410,12 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
                     "--offset" => { i += 1; offset = parse_u32("--offset", args.get(i))?; }
                     "--sort-filter" => {
                         i += 1;
-                        let v = args.get(i).ok_or_else(|| err("--sort-filter 缺少参数值"))?;
+                        let v = args.get(i).filter(|v| !v.starts_with("--")).ok_or_else(|| err("--sort-filter 缺少参数值"))?;
                         sort_filter = v.clone();
                     }
                     "--time-range" => {
                         i += 1;
-                        let v = args.get(i).ok_or_else(|| err("--time-range 缺少参数值"))?;
+                        let v = args.get(i).filter(|v| !v.starts_with("--")).ok_or_else(|| err("--time-range 缺少参数值"))?;
                         time_range = v.clone();
                     }
                     "--json" => json = true,
@@ -445,7 +445,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
                     "--limit" => { i += 1; limit = parse_u32("--limit", args.get(i))?; }
                     "--sort" => {
                         i += 1;
-                        let v = args.get(i).ok_or_else(|| err("--sort 缺少参数值"))?;
+                        let v = args.get(i).filter(|v| !v.starts_with("--")).ok_or_else(|| err("--sort 缺少参数值"))?;
                         if !matches!(v.as_str(), "hot" | "new") {
                             return Err(err(&format!("--sort 只能是 hot|new，收到 {}", v)));
                         }
@@ -503,9 +503,9 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
                     "--text" => { i += 1; text = Some(args.get(i).ok_or_else(|| err("--text 缺少值"))?.clone()); }
                     "--markdown" => markdown = true,
                     "--rehost-external" => rehost_external = true,
-                    "--md-file" => { i += 1; md_file = Some(std::path::PathBuf::from(args.get(i).ok_or_else(|| err("--md-file 缺少值"))?)); }
-                    "--topic" => { i += 1; topics.push(args.get(i).ok_or_else(|| err("--topic 缺少值"))?.clone()); }
-                    "--img" => { i += 1; imgs.push(std::path::PathBuf::from(args.get(i).ok_or_else(|| err("--img 缺少值"))?)); }
+                    "--md-file" => { i += 1; md_file = Some(std::path::PathBuf::from(args.get(i).filter(|v| !v.starts_with("--")).ok_or_else(|| err("--md-file 缺少值"))?)); }
+                    "--topic" => { i += 1; topics.push(args.get(i).filter(|v| !v.starts_with("--")).ok_or_else(|| err("--topic 缺少值"))?.clone()); }
+                    "--img" => { i += 1; imgs.push(std::path::PathBuf::from(args.get(i).filter(|v| !v.starts_with("--")).ok_or_else(|| err("--img 缺少值"))?)); }
                     "--link-tag" => return Err(err("link_tag 已固定为 27（社区），不支持 --link-tag 自定义")),
                     "--yes" => yes = true,
                     "--json" => json = true,
@@ -527,7 +527,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, ArgError> {
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
-                    "--options" => { i += 1; options = Some(args.get(i).ok_or_else(|| err("--options 缺少值"))?.clone()); }
+                    "--options" => { i += 1; options = Some(args.get(i).filter(|v| !v.starts_with("--")).ok_or_else(|| err("--options 缺少值"))?.clone()); }
                     "--yes" => yes = true,
                     "--json" => json = true,
                     other if other.starts_with("--") => return Err(err(&format!("未知参数 {}", other))),

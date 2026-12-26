@@ -596,8 +596,11 @@ fn main() -> ExitCode {
                 }
                 match api::search(&client, &q, &search_type, limit, offset, &sort_filter, &time_range).await {
                     Err(e) => {
-                        if json { println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()})); }
-                        eprintln!("接口/网络错误: {}", e);
+                        if json {
+                            println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()}));
+                        } else {
+                            eprintln!("接口/网络错误: {}", e);
+                        }
                         ExitCode::from(e.exit_code() as u8)
                     }
                     Ok(mut r) => {
@@ -755,8 +758,11 @@ fn main() -> ExitCode {
                 let client = Client::with_local_cookie_header(&home_path());
                 match api::comments(&client, &link_id, page, limit, &sort).await {
                     Err(e) => {
-                        if json { println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()})); }
-                        eprintln!("接口/网络错误: {}", e);
+                        if json {
+                            println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()}));
+                        } else {
+                            eprintln!("接口/网络错误: {}", e);
+                        }
                         ExitCode::from(e.exit_code() as u8)
                     }
                     Ok(r) => {
