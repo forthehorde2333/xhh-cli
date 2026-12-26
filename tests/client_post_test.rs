@@ -59,7 +59,7 @@ async fn post_form_sends_query_signature_and_form_body_with_cookies() {
 async fn anonymous_client_keeps_default_heybox_id() {
     let srv = spawn_mock(|_, _| (200, vec![], r#"{"status":"ok","result":{}}"#.to_string()));
     let client = Client::with_cookie_and_base_url(None, &srv.base_url);
-    client.get_json("/bbs/app/api/general/search/v1", &[]).await.unwrap();
+    let _ = client.request_raw("GET", "/bbs/app/api/general/search/v1", &[], None).await.unwrap();
     let reqs = srv.requests.lock().unwrap();
     assert_eq!(reqs[0].query_param("heybox_id").as_deref(), Some("36331242"));
 }

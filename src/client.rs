@@ -15,13 +15,21 @@ pub fn base_url_from_env() -> String {
 }
 
 /// Percent-encode a query value (application/x-www-form-urlencoded style, space -> %20).
+const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+fn push_hex_byte(out: &mut String, b: u8) {
+    out.push('%');
+    out.push(HEX[(b >> 4) as usize] as char);
+    out.push(HEX[(b & 0x0f) as usize] as char);
+}
+
 pub fn urlencode(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.as_bytes() {
-        match *b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
             b' ' => out.push_str("%20"),
-            _ => out.push_str(&format!("%{:02X}", b)),
+            _ => push_hex_byte(&mut out, b),
         }
     }
     out
@@ -31,45 +39,64 @@ pub fn urlencode(s: &str) -> String {
 /// space -> '+', safe set 'A-Za-z0-9-_.~', everything else uppercase %XX.
 pub fn form_encode(pairs: &[(String, String)]) -> String {
     fn enc(s: &str) -> String {
-        let mut out = String::new();
-        for b in s.as_bytes() {
-            match *b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
+        let mut out = String::with_capacity(s.len());
+        for &b in s.as_bytes() {
+            match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
                 b' ' => out.push('+'),
-                _ => out.push_str(&format!("%{:02X}", b)),
+                _ => push_hex_byte(&mut out, b),
             }
         }
         out
     }
-    pairs.iter().map(|(k, v)| format!("{}={}", enc(k), enc(v))).collect::<Vec<_>>().join("&")
+    let mut out = String::new();
+    for (i, (k, v)) in pairs.iter().enumerate() {
+        if i > 0 { out.push('&'); }
+        out.push_str(&enc(k));
+        out.push('=');
+        out.push_str(&enc(v));
+    }
+    out
 }
+
+const COMMON: [(&str, &str); 11] = [
+    ("client_type", "heybox_chat"),
+    ("x_client_type", "web"),
+    ("os_type", "web"),
+    ("x_os_type", "Windows"),
+    ("device_info", "Chrome"),
+    ("x_app", "heybox_chat"),
+    ("version", "999.0.3"),
+    ("web_version", "1.0.0"),
+    ("chat_os_type", "web"),
+    ("chat_version", "1.24.4"),
+    ("chat_exe_version", ""),
+];
 
 fn build_query_with_heybox(endpoint: &str, params: &[(&str, String)], ts: u64, nonce: &str, heybox_id: Option<&str>) -> String {
     let hkey = generate_code(endpoint, ts + 1, nonce);
-    let mut pairs: Vec<(String, String)> = params.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
     let hbid = heybox_id.filter(|s| !s.is_empty()).unwrap_or("36331242");
-    for (k, v) in [
-        ("client_type", "heybox_chat"),
-        ("x_client_type", "web"),
-        ("os_type", "web"),
-        ("x_os_type", "Windows"),
-        ("device_info", "Chrome"),
-        ("x_app", "heybox_chat"),
-        ("version", "999.0.3"),
-        ("web_version", "1.0.0"),
-        ("chat_os_type", "web"),
-        ("chat_version", "1.24.4"),
-        ("chat_exe_version", ""),
-        ("heybox_id", hbid),
-    ] {
-        pairs.push((k.to_string(), v.to_string()));
+    let mut raw: Vec<(&str, String)> = Vec::with_capacity(params.len() + 17);
+    for (k, v) in params {
+        raw.push((*k, v.clone()));
     }
-    pairs.push(("hkey".to_string(), hkey));
-    pairs.push(("_time".to_string(), ts.to_string()));
-    pairs.push(("nonce".to_string(), nonce.to_string()));
-    pairs.push(("imei".to_string(), "58dcf9f48bba35a0".to_string()));
-    pairs.push(("build".to_string(), "783".to_string()));
-    pairs.iter().map(|(k, v)| format!("{}={}", urlencode(k), urlencode(v))).collect::<Vec<_>>().join("&")
+    for (k, v) in COMMON {
+        raw.push((k, v.to_string()));
+    }
+    raw.push(("heybox_id", hbid.to_string()));
+    raw.push(("hkey", hkey));
+    raw.push(("_time", ts.to_string()));
+    raw.push(("nonce", nonce.to_string()));
+    raw.push(("imei", "58dcf9f48bba35a0".to_string()));
+    raw.push(("build", "783".to_string()));
+    let mut out = String::new();
+    for (i, (k, v)) in raw.iter().enumerate() {
+        if i > 0 { out.push('&'); }
+        out.push_str(&urlencode(k));
+        out.push('=');
+        out.push_str(&urlencode(v));
+    }
+    out
 }
 
 /// Build the query string for a GET request.
@@ -85,7 +112,12 @@ pub fn make_nonce(ts: u64) -> String {
     let mut h = Md5::new();
     h.update(format!("{}{}", ts, r).as_bytes());
     let bytes = h.finalize();
-    bytes.iter().map(|b| format!("{:02X}", b)).collect()
+    let mut out = String::with_capacity(32);
+    for b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 /// Format a network failure message; timeouts get an explicit hint, and all
@@ -235,17 +267,8 @@ impl Client {
         }
         let ts = chrono::Utc::now().timestamp() as u64;
         let nonce = make_nonce(ts);
-        let ck_init = self.cookie_header();
-        let query = if let Some(ref cookie) = ck_init {
-            let jar = CookieJar::parse(cookie);
-            let hbid = jar.get("heybox_id").filter(|s| !s.is_empty()).or_else(|| jar.get("user_heybox_id"));
-            let refs: Vec<(&str, String)> = params.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-            build_query_with_heybox(endpoint, &refs, ts, &nonce, hbid)
-        } else {
-            let refs: Vec<(&str, String)> = params.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-            build_query(endpoint, &refs, ts, &nonce)
-        };
-        let url = format!("{}{}?{}", self.base_url, endpoint, query);
+        let mut url = self.build_signed_url(endpoint, params, &self.cookie_header(), ts, &nonce);
+        let mut last_timeout = false;
 
         let max_attempts = if method.eq_ignore_ascii_case("GET") { 2 } else { 1 };
         let mut last_err: Option<ClientError> = None;
@@ -257,6 +280,11 @@ impl Client {
                 tokio::time::sleep(std::time::Duration::from_millis(800)).await;
                 if !crate::throttle::is_loopback_url(&self.base_url) {
                     crate::throttle::throttle_request(endpoint).await;
+                }
+                if last_timeout {
+                    let ts = chrono::Utc::now().timestamp() as u64;
+                    let nonce = make_nonce(ts);
+                    url = self.build_signed_url(endpoint, params, &self.cookie_header(), ts, &nonce);
                 }
             }
             let mut req = if method.eq_ignore_ascii_case("POST") {
@@ -277,6 +305,7 @@ impl Client {
                 Ok(r) => r,
                 Err(e) => {
                     let is_timeout = e.is_timeout();
+                    last_timeout = is_timeout;
                     last_err = Some(ClientError::Network(format_network_error(is_timeout, &redact_secrets(&e.to_string()))));
                     if method.eq_ignore_ascii_case("GET") && is_timeout {
                         continue;
@@ -286,6 +315,7 @@ impl Client {
                 }
             };
 
+            last_timeout = false;
             let status = resp.status();
             let set_cookies: Vec<String> = resp.headers().get_all("set-cookie").iter().filter_map(|v| v.to_str().ok()).map(|s| s.to_string()).collect();
             last_set_cookies = set_cookies;
@@ -295,6 +325,7 @@ impl Client {
                 Ok(t) => t,
                 Err(e) => {
                     let is_timeout = e.is_timeout();
+                    last_timeout = is_timeout;
                     last_err = Some(ClientError::Network(format!("读取响应失败: {}", redact_secrets(&e.to_string()))));
                     if method.eq_ignore_ascii_case("GET") && is_timeout {
                         continue;
@@ -405,6 +436,20 @@ impl Client {
         }
     }
 
+
+    pub fn build_signed_url(&self, endpoint: &str, params: &[(String, String)], cookie: &Option<String>, ts: u64, nonce: &str) -> String {
+        let query = if let Some(cookie) = cookie {
+            let jar = CookieJar::parse(cookie);
+            let hbid = jar.get("heybox_id").filter(|s| !s.is_empty()).or_else(|| jar.get("user_heybox_id"));
+            let refs: Vec<(&str, String)> = params.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            build_query_with_heybox(endpoint, &refs, ts, nonce, hbid)
+        } else {
+            let refs: Vec<(&str, String)> = params.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            build_query(endpoint, &refs, ts, nonce)
+        };
+        format!("{}{}?{}", self.base_url, endpoint, query)
+    }
+
     pub async fn post_form(
         &self,
         endpoint: &str,
@@ -421,11 +466,6 @@ impl Client {
         envelope_result(v)
     }
 
-    pub async fn get_json(&self, endpoint: &str, params: &[(&str, String)]) -> Result<serde_json::Value, ClientError> {
-        let owned: Vec<(String, String)> = params.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
-        let (v, _) = self.request_raw("GET", endpoint, &owned, None).await?;
-        Ok(v)
-    }
 }
 
 impl Default for Client {

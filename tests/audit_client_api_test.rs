@@ -21,8 +21,6 @@ async fn p_captcha_always_maps_to_exit_5_and_no_retry() {
         assert_eq!(e3.exit_code(), 5);
         let e4 = c.post_form("/p", &[], &[]).await.unwrap_err();
         assert_eq!(e4.exit_code(), 5);
-        let e5: ClientError = c.get_json("/g", &[]).await.unwrap_err();
-        assert_eq!(e5.exit_code(), 5);
         let e6 = xhh_cli::api::comments(&c, "123", 1, 10, "hot").await.unwrap_err();
         assert_eq!(e6.exit_code(), 5);
         // 每个 GET 单次尝试无 800ms 重试：7 个调用（GET/POST/get_json_typed/post_form/get_json/comments）中 5 个是 GET
