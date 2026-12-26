@@ -71,34 +71,16 @@ pub fn fence_line(line: &str) -> bool {
 }
 
 pub fn validate_local_image_for_md(path: &Path) -> Result<(Vec<u8>, String, u32, u32), String> {
-    let size = std::fs::metadata(path).ok().map(|m| m.len());
-    validate_local_image_bytes(path, size)
+    let (bytes, mime, w, h) = crate::write_api::read_local_image(path)?;
+    Ok((bytes, mime.to_string(), w, h))
 }
 
 pub fn validate_local_image_bytes(path: &Path, size_opt: Option<u64>) -> Result<(Vec<u8>, String, u32, u32), String> {
-    let ext = path.extension().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
-    let mime = match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        _ => return Err(format!("不支持的图片扩展名（仅支持 jpg/jpeg/png/gif/webp）: {}", path.display())),
-    };
-    let size = size_opt.ok_or_else(|| format!("图片文件不存在或无法读取: {}", path.display()))?;
-    if size == 0 { return Err(format!("图片文件为空（0 字节）: {}", path.display())); }
-    if size > 20 * 1024 * 1024 { return Err(format!("图片超过 20MB 上限: {}", path.display())); }
-    let bytes = std::fs::read(path).map_err(|e| format!("读取图片失败 {}: {}", path.display(), e))?;
-    if bytes.is_empty() { return Err(format!("图片文件为空: {}", path.display())); }
-    let magic_ok = match mime {
-        "image/png" => bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
-        "image/jpeg" => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
-        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
-        "image/webp" => bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
-        _ => false,
-    };
-    if !magic_ok { return Err(format!("文件内容不是有效的 {} 图片: {}", mime, path.display())); }
-    let (w, h) = crate::write_api::image_dimensions(&bytes);
-    Ok((bytes, mime.to_string(), w, h))
+    if let Some(size) = size_opt {
+        if size == 0 { return Err(format!("图片文件为空（0 字节）: {}", path.display())); }
+        if size > 20 * 1024 * 1024 { return Err(format!("图片超过 20MB 上限: {}", path.display())); }
+    }
+    validate_local_image_for_md(path)
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -116,6 +98,7 @@ pub struct MarkdownRender {
     pub plain_text: String,
     pub local_images: Vec<LocalImageInfo>,
     pub external_images: Vec<String>,
+    pub local_image_errors: Vec<String>,
 }
 
 struct RenderCtx {
@@ -123,6 +106,7 @@ struct RenderCtx {
     local_images: Vec<LocalImageInfo>,
     local_paths: Vec<PathBuf>,
     external_images: Vec<String>,
+    local_image_errors: Vec<String>,
 }
 
 fn render_inline(s: &str, ctx: &mut RenderCtx, out_text: &mut String, allow_imgs: bool) -> String {
@@ -141,13 +125,32 @@ fn render_inline(s: &str, ctx: &mut RenderCtx, out_text: &mut String, allow_imgs
                 continue;
             }
         }
+        // bold: **...** (may contain image syntax)
+        if i + 1 < chars.len() && chars[i] == '*' && chars[i + 1] == '*' {
+            let mut j = i + 2;
+            while j + 1 < chars.len() && !(chars[j] == '*' && chars[j + 1] == '*') { j += 1; }
+            if j + 1 < chars.len() {
+                let inner: String = chars[i + 2..j].iter().collect();
+                let mut d2 = String::new();
+                let inner_html = render_inline(&inner, ctx, &mut d2, allow_imgs);
+                out_text.push_str(&d2);
+                html.push_str(&format!("<strong>{}</strong>", inner_html));
+                i = j + 2;
+                continue;
+            }
+        }
         let is_img = chars[i] == '!' && i + 1 < chars.len() && chars[i + 1] == '[';
         if is_img || chars[i] == '[' {
             let lb = if is_img { i + 1 } else { i };
             let mut close_lb = None;
             let mut j = lb + 1;
+            let mut depth = 1usize;
             while j < chars.len() {
-                if chars[j] == ']' { close_lb = Some(j); break; }
+                if chars[j] == '[' { depth += 1; }
+                else if chars[j] == ']' {
+                    depth -= 1;
+                    if depth == 0 { close_lb = Some(j); break; }
+                }
                 j += 1;
             }
             if let Some(cb) = close_lb {
@@ -162,42 +165,22 @@ fn render_inline(s: &str, ctx: &mut RenderCtx, out_text: &mut String, allow_imgs
                         let label: String = chars[lb + 1..cb].iter().collect();
                         let url: String = chars[cb + 2..cp].iter().collect::<String>().trim().to_string();
                         if is_img {
-                            if matches!(image_url_kind(&url), ImageUrlKind::Unsupported) {
-                                // 不支持的协议（如 ftp://）原样保留文本，不生成占位符也不进 local_images
-                                let raw_md = format!("![{}]({})", label, url);
-                                html.push_str(&html_escape(&raw_md));
-                                out_text.push_str(&raw_md);
-                            } else if matches!(image_url_kind(&url), ImageUrlKind::LocalPath | ImageUrlKind::File) {
-                                if !allow_imgs { html.push_str(&html_escape(&format!("![{}]({})", label, url))); out_text.push_str(&format!("![{}]({})", label, url)); }
-                                else {
-                                    let resolved = resolve_local_path(&url, &ctx.base_dir);
-                                    let canon = std::fs::canonicalize(&resolved).unwrap_or(resolved.clone());
-                                    let idx = if let Some(pos) = ctx.local_paths.iter().position(|p| *p == canon) { pos }
-                                    else {
-                                        let idx = ctx.local_images.len();
-                                        let mut w = 0; let mut h = 0; let mut mime = String::from("image/png");
-                                        if let Ok((_, m, iw, ih)) = validate_local_image_for_md(&canon) { mime = m; w = iw; h = ih; }
-                                        ctx.local_images.push(LocalImageInfo { index: idx, path: canon.clone(), width: w, height: h, mime });
-                                        ctx.local_paths.push(canon);
-                                        idx
-                                    };
-                                    let mut w = 0; let mut h = 0;
-                                    for li in &ctx.local_images { if li.index == idx { w = li.width; h = li.height; } }
-                                    let ph = format!("{}{}__", LOCAL_IMG_PLACEHOLDER_PREFIX, idx);
-                                    html.push_str(&format!("<img src=\"{}\" data-original=\"{}\" data-type=\"image\" data-width=\"{}\" data-height=\"{}\">", ph, ph, w, h));
-                                    out_text.push_str(&format!("[图片:{}] ", label));
-                                }
-                            } else {
-                                if allow_imgs { ctx.external_images.push(url.clone()); }
-                                let u = html_escape(&url);
-                                html.push_str(&format!("<img src=\"{}\" data-original=\"{}\" data-type=\"image\">", u, u));
-                                out_text.push_str(&format!("[图片:{}] ", label));
-                            }
+                            html.push_str(&render_image(&label, &url, ctx, out_text, allow_imgs));
                         } else if url.starts_with("http://") || url.starts_with("https://") {
                             out_text.push_str(&label);
                             out_text.push_str(&format!("({})", url));
                             let mut dummy = String::new();
-                            html.push_str(&format!("<a href=\"{}\">{}</a>", html_escape(&url), render_inline(&label, ctx, &mut dummy, false)));
+                            let inner_html = if label.starts_with("![") {
+                                // nested image inside link: [![alt](img)](link)
+                                render_inline(&label, ctx, &mut dummy, allow_imgs)
+                            } else {
+                                render_inline(&label, ctx, &mut dummy, false)
+                            };
+                            html.push_str(&format!("<a href=\"{}\">{}</a>", html_escape(&url), inner_html));
+                        } else if label.starts_with("![") {
+                            // nested image with non-http link: render image, keep label text
+                            let inner_html = render_inline(&label, ctx, out_text, allow_imgs);
+                            html.push_str(&inner_html);
                         } else {
                             html.push_str(&html_escape(&label));
                             out_text.push_str(&label);
@@ -208,25 +191,15 @@ fn render_inline(s: &str, ctx: &mut RenderCtx, out_text: &mut String, allow_imgs
                 }
             }
         }
-        if i + 1 < chars.len() && chars[i] == '*' && chars[i + 1] == '*' {
-            let mut j = i + 2;
-            while j + 1 < chars.len() && !(chars[j] == '*' && chars[j + 1] == '*') { j += 1; }
-            if j + 1 < chars.len() {
-                let inner: String = chars[i + 2..j].iter().collect();
-                out_text.push_str(&inner);
-                let mut d2 = String::new();
-                html.push_str(&format!("<b>{}</b>", render_inline(&inner, ctx, &mut d2, false)));
-                i = j + 2;
-                continue;
-            }
-        }
         if chars[i] == '*' {
             let mut j = i + 1;
             while j < chars.len() && chars[j] != '*' { j += 1; }
             if j < chars.len() {
                 let inner: String = chars[i + 1..j].iter().collect();
-                out_text.push_str(&inner);
-                html.push_str(&format!("<i>{}</i>", html_escape(&inner)));
+                let mut d2 = String::new();
+                let inner_html = render_inline(&inner, ctx, &mut d2, allow_imgs);
+                out_text.push_str(&d2);
+                html.push_str(&format!("<i>{}</i>", inner_html));
                 i = j + 1;
                 continue;
             }
@@ -239,8 +212,46 @@ fn render_inline(s: &str, ctx: &mut RenderCtx, out_text: &mut String, allow_imgs
     html
 }
 
+fn render_image(label: &str, url: &str, ctx: &mut RenderCtx, out_text: &mut String, allow_imgs: bool) -> String {
+    if matches!(image_url_kind(url), ImageUrlKind::Unsupported) {
+        let raw_md = format!("![{}]({})", label, url);
+        out_text.push_str(&raw_md);
+        return html_escape(&raw_md);
+    }
+    if matches!(image_url_kind(url), ImageUrlKind::LocalPath | ImageUrlKind::File) {
+        if !allow_imgs {
+            let raw_md = format!("![{}]({})", label, url);
+            out_text.push_str(&raw_md);
+            return html_escape(&raw_md);
+        }
+        let resolved = resolve_local_path(url, &ctx.base_dir);
+        let canon = std::fs::canonicalize(&resolved).unwrap_or(resolved.clone());
+        let idx = if let Some(pos) = ctx.local_paths.iter().position(|p| *p == canon) { pos }
+        else {
+            let idx = ctx.local_images.len();
+            let mut w = 0; let mut h = 0; let mut mime = String::from("image/png");
+            match crate::write_api::inspect_local_image_meta(&canon) {
+                Ok((m, iw, ih)) => { mime = m; w = iw; h = ih; }
+                Err(e) => { ctx.local_image_errors.push(e); }
+            }
+            ctx.local_images.push(LocalImageInfo { index: idx, path: canon.clone(), width: w, height: h, mime });
+            ctx.local_paths.push(canon);
+            idx
+        };
+        let mut w = 0; let mut h = 0;
+        for li in &ctx.local_images { if li.index == idx { w = li.width; h = li.height; } }
+        let ph = format!("{}{}__", LOCAL_IMG_PLACEHOLDER_PREFIX, idx);
+        out_text.push_str(&format!("[图片:{}] ", label));
+        return format!("<img src=\"{}\" data-original=\"{}\" data-type=\"image\" data-width=\"{}\" data-height=\"{}\">", ph, ph, w, h);
+    }
+    if allow_imgs { ctx.external_images.push(url.to_string()); }
+    let u = html_escape(url);
+    out_text.push_str(&format!("[图片:{}] ", label));
+    format!("<img src=\"{}\" data-original=\"{}\" data-type=\"image\">", u, u)
+}
+
 pub fn render_markdown(md: &str, base_dir: &Path) -> MarkdownRender {
-    let mut ctx = RenderCtx { base_dir: base_dir.to_path_buf(), local_images: Vec::new(), local_paths: Vec::new(), external_images: Vec::new() };
+    let mut ctx = RenderCtx { base_dir: base_dir.to_path_buf(), local_images: Vec::new(), local_paths: Vec::new(), external_images: Vec::new(), local_image_errors: Vec::new() };
     let mut html_blocks: Vec<String> = Vec::new();
     let mut plain_blocks: Vec<String> = Vec::new();
     let mut para_lines: Vec<String> = Vec::new();
@@ -326,12 +337,127 @@ pub fn render_markdown(md: &str, base_dir: &Path) -> MarkdownRender {
     flush("li", &mut list_items, &mut ctx, &mut html_blocks, &mut plain_blocks);
     flush("q", &mut quote_lines, &mut ctx, &mut html_blocks, &mut plain_blocks);
 
-    MarkdownRender { html: html_blocks.join("\n"), plain_text: strip_html_basic(&plain_blocks.join(" ")), local_images: ctx.local_images, external_images: ctx.external_images }
+    MarkdownRender { html: html_blocks.join("\n"), plain_text: strip_html_basic(&plain_blocks.join(" ")), local_images: ctx.local_images, external_images: ctx.external_images, local_image_errors: ctx.local_image_errors }
 }
 
 fn hb_push_code(code_lines: &[String], hb: &mut Vec<String>, pb: &mut Vec<String>) {
     hb.push(format!("<pre><code>{}</code></pre>", html_escape(&code_lines.join("\n"))));
     pb.push(code_lines.join("\n"));
+}
+
+fn html_unescape_attr(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'&' {
+            if let Some(rest) = s.get(i..) {
+                let matched: Option<(&str, &str)> = [
+                    ("&amp;", "&"),
+                    ("&quot;", "\""),
+                    ("&#39;", "'"),
+                    ("&lt;", "<"),
+                    ("&gt;", ">"),
+                ]
+                .iter()
+                .find(|(pat, _)| rest.starts_with(pat))
+                .map(|(p, r)| (*p, *r));
+                if let Some((pat, rep)) = matched {
+                    out.push_str(rep);
+                    i += pat.len();
+                    continue;
+                }
+            }
+        }
+        let ch = s[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Replace only the values of src/data-original attributes inside <img> tags,
+/// matching the decoded attribute value exactly against mapping.orig.
+pub fn replace_img_attr_values(html: &str, mapping: &[(String, String)]) -> String {
+    if mapping.is_empty() { return html.to_string(); }
+    let bytes = html.as_bytes();
+    let mut out = String::with_capacity(html.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'<' && html.get(i..i + 4).map(|t| t.eq_ignore_ascii_case("<img")).unwrap_or(false) {
+            let after = i + 4;
+            let boundary = bytes.get(after).map(|b| b.is_ascii_whitespace() || *b == b'/').unwrap_or(false);
+            if boundary {
+                // find closing '>'
+                let mut end = after;
+                while end < bytes.len() && bytes[end] != b'>' { end += 1; }
+                let tag_end = if end < bytes.len() { end + 1 } else { bytes.len() };
+                let tag = &html[i..tag_end];
+                out.push_str(&replace_attrs_in_tag(tag, mapping));
+                i = tag_end;
+                continue;
+            }
+        }
+        let ch = html[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn replace_attrs_in_tag(tag: &str, mapping: &[(String, String)]) -> String {
+    let bytes = tag.as_bytes();
+    let mut out = String::with_capacity(tag.len());
+    let mut cursor = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let name_start = i;
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_') { i += 1; }
+            let name = tag[name_start..i].to_ascii_lowercase();
+            if i < bytes.len() && bytes[i] == b'=' && (name == "src" || name == "data-original") {
+                let eq = i;
+                i += 1;
+                if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                    let quote = bytes[i];
+                    let val_start = i + 1;
+                    let mut val_end = val_start;
+                    while val_end < bytes.len() && bytes[val_end] != quote { val_end += 1; }
+                    if val_end < bytes.len() {
+                        let decoded = html_unescape_attr(&tag[val_start..val_end]);
+                        if let Some((_, new_url)) = mapping.iter().find(|(orig, _)| *orig == decoded) {
+                            out.push_str(&tag[cursor..eq + 1]);
+                            out.push(quote as char);
+                            out.push_str(&html_escape(new_url));
+                            out.push(quote as char);
+                            cursor = val_end + 1;
+                        }
+                        i = val_end + 1;
+                        continue;
+                    }
+                }
+                // unquoted value
+                let val_start = i;
+                while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' { i += 1; }
+                let decoded = html_unescape_attr(&tag[val_start..i]);
+                if let Some((_, new_url)) = mapping.iter().find(|(orig, _)| *orig == decoded) {
+                    out.push_str(&tag[cursor..val_start]);
+                    out.push_str(&html_escape(new_url));
+                    cursor = i;
+                }
+                continue;
+            }
+            continue;
+        }
+        if i < bytes.len() && bytes[i] >= 0x80 {
+            let ch = tag[i..].chars().next().unwrap_or(' ');
+            i += ch.len_utf8();
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&tag[cursor..]);
+    out
 }
 
 pub fn build_markdown_post_form(
@@ -343,14 +469,15 @@ pub fn build_markdown_post_form(
     topic_ids: &[String],
 ) -> Result<Vec<(String, String)>, String> {
     if title.trim().is_empty() { return Err("帖子标题不能为空".to_string()); }
-    let mut html = rendered.html.clone();
+    let mut mapping: Vec<(String, String)> = Vec::new();
     for (idx, local) in rendered.local_images.iter().enumerate() {
         let ph = format!("{}{}__", LOCAL_IMG_PLACEHOLDER_PREFIX, idx);
         let canon_local = std::fs::canonicalize(&local.path).unwrap_or_else(|_| local.path.clone());
         let found = uploaded_local.iter().find(|(p, _)| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()) == canon_local).map(|(_, u)| u.as_str());
-        if let Some(real_url) = found { html = html.replace(&ph, real_url); }
+        if let Some(real_url) = found { mapping.push((ph, real_url.to_string())); }
     }
-    for (orig, new_url) in external_map { html = html.replace(orig, new_url); }
+    for (orig, new_url) in external_map { mapping.push((orig.clone(), new_url.clone())); }
+    let html = replace_img_attr_values(&rendered.html, &mapping);
     let mut blocks = vec![serde_json::json!({"type": "html", "text": html})];
     for (u, w, h) in extra_uploaded {
         // 正文 HTML 已内嵌同一 URL 的图片不重复追加

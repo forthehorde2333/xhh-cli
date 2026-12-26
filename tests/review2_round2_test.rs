@@ -32,7 +32,7 @@ fn code_fence_backticks_skipped_in_protocol_validation() {
 
 #[test]
 fn markdown_extra_img_dedup_with_inline_images() {
-    let rendered = MarkdownRender { html: "<p><img src=\"https://cdn.example/a.jpg\" data-original=\"https://cdn.example/a.jpg\"></p>".into(), plain_text: "图".into(), local_images: vec![], external_images: vec!["https://cdn.example/a.jpg".into()] };
+    let rendered = MarkdownRender { html: "<p><img src=\"https://cdn.example/a.jpg\" data-original=\"https://cdn.example/a.jpg\"></p>".into(), plain_text: "图".into(), local_images: vec![], external_images: vec!["https://cdn.example/a.jpg".into()], local_image_errors: vec![] };
     let extra = vec![("https://cdn.example/a.jpg".to_string(), 10, 10), ("https://cdn.example/b.jpg".to_string(), 20, 20)];
     let form = build_markdown_post_form("标题", &rendered, &[], &[], &extra, &[]).unwrap();
     let text = &form.iter().find(|(k, _)| k == "text").unwrap().1;

@@ -125,3 +125,50 @@ fn upload_cli_dry_run_and_param_errors_never_hit_network() {
     assert_eq!(o3.status.code(), Some(2));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn upload_info_empty_keys_stops_immediately() {
+    let srv = spawn_mock(|_, req| {
+        if req.path.ends_with("/upload/info/v2") {
+            (200, vec![], r#"{"status":"ok","result":{"keys":[],"bucket":"b","region":"r"}}"#.to_string())
+        } else {
+            (200, vec![], r#"{"status":"ok","result":{}}"#.to_string())
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("xhh-upload-empty-keys-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("a.png");
+    std::fs::write(&p, make_png_bytes(64, 64, 8)).unwrap();
+    let c = xhh_cli::client::Client::with_cookie_and_base_url(Some("user_pkey=PK_TEST".to_string()), &srv.base_url);
+    let r = upload_one(&c, &p, None).await;
+    assert!(r.is_err(), "empty keys must fail: {:?}", r);
+    assert_eq!(srv.call_count(), 1, "must stop before token/callback");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn upload_cli_429_returns_exit_6() {
+    let srv = spawn_mock(|_, req| {
+        if req.path.ends_with("/upload/info/v2") {
+            (429, vec![], r#"{"status":"error","msg":"too many"}"#.to_string())
+        } else {
+            (200, vec![], r#"{"status":"ok","result":{}}"#.to_string())
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("xhh-upload-429-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let home = dir.join("home");
+    std::fs::create_dir_all(home.join("bin")).unwrap();
+    std::fs::write(home.join("bin").join("cookies.json"), r#"{"cookie":"user_pkey=PK_TEST","pkey":"PK_TEST"}"#).unwrap();
+    let p = dir.join("a.png");
+    std::fs::write(&p, make_png_bytes(64, 64, 8)).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_xhh-cli"))
+        .env("XHH_HOME", &home)
+        .env("XHH_API_BASE_URL", &srv.base_url)
+        .env("XHH_COS_BASE_URL_OVERRIDE", &srv.base_url)
+        .args(["upload", p.to_str().unwrap(), "--yes", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(6), "stdout={} stderr={}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}

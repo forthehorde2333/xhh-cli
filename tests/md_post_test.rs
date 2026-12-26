@@ -38,7 +38,7 @@ fn markdown_blocks_and_inline_rules() {
     assert!(r.html.contains("<ul><li>a</li><li>b</li></ul>"));
     assert!(r.html.contains("<pre><code>**not bold** ![x](missing.png)</code></pre>"));
     assert!(r.local_images.is_empty(), "code block image must not be collected");
-    assert!(r.html.contains("<b>粗</b>") && r.html.contains("<i>斜</i>") && r.html.contains("<code>code</code>"));
+    assert!(r.html.contains("<strong>粗</strong>") && r.html.contains("<i>斜</i>") && r.html.contains("<code>code</code>"));
     assert!(r.html.contains("<a href=\"https://a.com\">链接</a>"));
     assert!(!r.html.contains("javascript:"));
     assert!(!r.html.contains("<script>"));
@@ -200,4 +200,51 @@ fn ftp_url_rejected_and_not_placeholder() {
     assert!(validate_markdown_image_urls(md).is_err(), "ftp:// must be rejected");
     let r = render_markdown(md, Path::new("."));
     assert!(r.local_images.is_empty(), "ftp:// must not become local image placeholder");
+}
+
+#[test]
+fn build_markdown_post_form_replaces_external_url_containing_ampersand() {
+    let dir = tmp_dir("amp");
+    let r = render_markdown("![a](https://cdn.example.com/x.png?a=1&b=2)\n\n正文手写 __LOCAL_PLACEHOLDER_0__ 保留", &dir);
+    let form = build_markdown_post_form(
+        "T",
+        &r,
+        &[],
+        &[("https://cdn.example.com/x.png?a=1&b=2".to_string(), "https://cos/new.png".to_string())],
+        &[],
+        &[],
+    )
+    .unwrap();
+    let map: std::collections::HashMap<_, _> = form.into_iter().collect();
+    let blocks: Vec<serde_json::Value> = serde_json::from_str(&map["text"]).unwrap();
+    let html = blocks[0]["text"].as_str().unwrap();
+    assert!(html.contains("https://cos/new.png"), "{}", html);
+    assert!(!html.contains("cdn.example.com"), "{}", html);
+    assert!(html.contains("__LOCAL_PLACEHOLDER_0__"), "body placeholder must remain: {}", html);
+}
+
+#[test]
+fn image_link_and_bold_wrapped_local_images_are_collected() {
+    let dir = tmp_dir("nested");
+    make_png(&dir.join("p1.png"));
+    make_png(&dir.join("p2.png"));
+    let md = "[![alt](p1.png)](https://example.com) and **![b](p2.png)**";
+    let r = render_markdown(md, &dir);
+    assert_eq!(r.local_images.len(), 2, "html={}", r.html);
+    assert!(r.html.contains("<a href=\"https://example.com\"><img"), "{}", r.html);
+    assert!(r.html.contains("<strong><img"), "{}", r.html);
+    assert!(validate_markdown_image_urls("[![a](ftp://bad/x.png)](https://ok)").is_err());
+}
+
+#[test]
+fn local_image_validation_rejects_fake_png_magic_and_zero_bytes() {
+    let dir = tmp_dir("magic");
+    let fake = dir.join("fake.png");
+    std::fs::write(&fake, b"not a png but long enough to pass size check").unwrap();
+    let zero = dir.join("zero.png");
+    std::fs::write(&zero, b"").unwrap();
+    assert!(xhh_cli::write_api::read_local_image(&fake).is_err());
+    assert!(xhh_cli::write_api::read_local_image(&zero).is_err());
+    let r = render_markdown("![x](fake.png)", &dir);
+    assert!(!r.local_image_errors.is_empty(), "expected local_image_errors");
 }
