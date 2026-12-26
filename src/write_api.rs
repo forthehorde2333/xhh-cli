@@ -156,13 +156,14 @@ pub fn image_dimensions(bytes: &[u8]) -> (u32, u32) {
                 return (w, h);
             }
             b"VP8 " => {
-                if bytes.len() >= 30 && bytes[23] == 0x9d && bytes[24] == 0x01 && bytes[25] == 0x2a {
+                const VP8_START_CODE: [u8; 3] = [0x9d, 0x01, 0x2a];
+                if bytes.len() >= 30 && bytes[23..26] == VP8_START_CODE {
                     let w = u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3fff;
                     let h = u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3fff;
                     return (w as u32, h as u32);
                 }
             }
-            b"VP8L" if bytes.len() >= 25 && bytes[20] == 0x2f => {
+            b"VP8L" if bytes.len() >= 25 && bytes[20] == 0x2f /* VP8L signature */ => {
                 let b0 = bytes[21] as u32;
                 let b1 = bytes[22] as u32;
                 let b2 = bytes[23] as u32;
@@ -217,7 +218,7 @@ fn extract_credentials(res: &serde_json::Value) -> Result<(String, String, Strin
             Some(serde_json::Value::Null) => Ok(fallback.to_string()),
             Some(serde_json::Value::String(s)) => {
                 let t = s.trim();
-                if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+                if t.is_empty() || t.parse::<u64>().is_err() {
                     return Err("upload_token credentials 时间戳格式异常".to_string());
                 }
                 Ok(t.to_string())
@@ -284,12 +285,12 @@ pub async fn upload_one_with_data(client: &Client, path: &Path, bytes: &[u8], mi
         ("need_cache".to_string(), "0".to_string()),
     ];
     let info = client.post_form(ENDPOINT_UPLOAD_INFO, &[], &info_form).await?;
-    let keys = info.get("keys").and_then(|v| v.as_array()).ok_or_else(|| UploadError::Local("upload_info 响应缺少 keys".to_string()))?.clone();
+    let keys = info.get("keys").and_then(|v| v.as_array()).ok_or_else(|| UploadError::from(ClientError::Business("upload_info 响应缺少 keys".to_string())))?.clone();
     if !keys.first().and_then(|k| k.as_str()).map(|s| !s.is_empty()).unwrap_or(false) {
-        return Err(UploadError::from("upload_info 返回的 keys 为空".to_string()));
+        return Err(UploadError::from(ClientError::Business("upload_info 返回的 keys 为空".to_string())));
     }
     let region = info.get("region").and_then(|v| v.as_str()).unwrap_or("ap-shanghai").to_string();
-    let bucket = info.get("bucket").and_then(|v| v.as_str()).ok_or_else(|| UploadError::Local("upload_info 响应缺少 bucket".to_string()))?.to_string();
+    let bucket = info.get("bucket").and_then(|v| v.as_str()).ok_or_else(|| UploadError::from(ClientError::Business("upload_info 响应缺少 bucket".to_string())))?.to_string();
 
     let mimetypes: Vec<&str> = keys.iter().map(|_| mime).collect();
     let tok_form = vec![
@@ -461,6 +462,6 @@ pub async fn rehost_external_image(client: &Client, url: &str) -> Result<String,
     let u = res.get("url").and_then(|v| v.as_str())
         .or_else(|| res.get("preview_url").and_then(|v| v.as_str()))
         .or_else(|| res.get("preview_urls").and_then(|v| v.as_array()).and_then(|a| a.first()).and_then(|x| x.as_str()))
-        .ok_or_else(|| UploadError::Local("外链转存接口未返回图片 URL".to_string()))?;
+        .ok_or_else(|| UploadError::from(ClientError::Business("外链转存接口未返回图片 URL".to_string())))?;
     Ok(u.to_string())
 }

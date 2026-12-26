@@ -58,7 +58,7 @@ impl McpServer {
 
     pub fn list_tools(&self) -> Value {
         let tools = vec![
-            tool_def("search", "搜索小黑盒帖子/游戏/用户", json!({"q": s_schema(), "search_type": {"type":"string","enum":["link","game","user","general"]}, "limit": u_schema(), "offset": u_schema(), "with_comments": {"type":"boolean"}}), &["q"]),
+            tool_def("search", "搜索小黑盒帖子/游戏/用户", json!({"q": s_schema(), "search_type": {"type":"string","enum":["link", "game", "user"]}, "limit": u_schema(), "offset": u_schema(), "with_comments": {"type":"boolean"}}), &["q"]),
             tool_def("comments", "读取帖子评论树", json!({"link_id": s_schema(), "page": u_schema(), "limit": u_schema(), "sort": s_schema()}), &["link_id"]),
             tool_def("read", "读取帖子正文与图片/视频", json!({"link_id": s_schema()}), &["link_id"]),
             tool_def("games", "读取当前登录账号游戏库", json!({"offset": u_schema(), "limit": u_schema()}), &[]),
@@ -139,7 +139,7 @@ impl McpServer {
             self.client.refresh_cookie_from_home(&store::xhh_home());
         }
         let s_arg = |k: &str| a.get(k).and_then(|v| v.as_str()).unwrap_or("");
-        let u_arg = |k: &str, def: u32| a.get(k).and_then(|v| v.as_u64()).and_then(|n| u32::try_from(n).ok()).unwrap_or(def);
+        let u_arg = |k: &str, def: u32| a.get(k).and_then(|v| v.as_u64()).and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0).unwrap_or(def);
         match name {
             "md_render" => {
                 let md = s_arg("markdown");

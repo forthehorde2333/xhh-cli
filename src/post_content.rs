@@ -18,7 +18,7 @@ fn strip_html_tags(s: &str, preserve_newlines: bool) -> String {
                     let tag: String = chars[k + 1..i].iter().collect();
                     let t = tag.trim().to_ascii_lowercase();
                     let is_break = t == "br" || t == "br/" || t.starts_with("br ") || t == "/p" || t.starts_with("/p ")
-                        || t == "/div" || t.starts_with("/div ") || t == "/li" || t.starts_with("/li ")
+                        || t == "/div" || t.starts_with("/div ") || t == "/li" || t.starts_with("/li ") || t == "/tr" || t.starts_with("/tr ")
                         || (t.starts_with("/h") && t.len() >= 3 && t.as_bytes()[2].is_ascii_digit() && (t.as_bytes()[2] as char) <= '6');
                     if is_break && !out.ends_with('\n') { out.push('\n'); }
                 }

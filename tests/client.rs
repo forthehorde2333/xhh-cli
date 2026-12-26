@@ -468,7 +468,7 @@ mod throttle_test {
 
 }
 
-mod throttle_cr3_fix {
+mod throttle_slot_and_cooldown {
     #![allow(dead_code)]
     use xhh_cli::throttle::*;
 

@@ -252,7 +252,7 @@ async fn run_login_qr(home: &std::path::Path, timeout_override: u64, json: bool)
                     Err(e) => {
                         let msg = xhh_cli::cookie::redact_secrets(&e.to_string());
                         if json {
-                            println!("{}", serde_json::json!({"ok": false, "error": msg, "exit_code": e.exit_code()}));
+                            println!("{}", serde_json::json!({"ok": false, "msg": msg, "exit_code": e.exit_code()}));
                         } else {
                             eprintln!("登录状态保存失败: {}", msg);
                         }
@@ -702,8 +702,8 @@ fn main() -> ExitCode {
                         Err(e) => {
                             let code = e.exit_code();
                             out_json["comments_error"] = serde_json::json!(e.to_string());
-                            out_json["partial"] = serde_json::json!(true);
                             if code == 5 || code == 6 {
+                                out_json["partial"] = serde_json::json!(true);
                                 out_json["exit_code"] = serde_json::json!(code);
                                 exit_code = code;
                             }
@@ -737,6 +737,8 @@ fn main() -> ExitCode {
                         println!("评论拉取失败（正文已保留）: {}", err);
                         if exit_code == 6 {
                             eprintln!("提示：写操作冷却中或触发频率限制，请等待后重试（本工具不会自动重发）");
+                        } else if exit_code == 5 {
+                            eprintln!("提示：触发验证码风控，请稍后手动重试（本工具不会自动重发）");
                         }
                     } else if let Some(arr) = out_json.get("comments").and_then(|v| v.as_array()) {
                         println!("热门评论（前 {} 条）:", arr.len());
@@ -779,6 +781,13 @@ fn upload_err_exit(e: xhh_cli::write_api::UploadError, json: bool, prefix: &str)
     write_json_err(&format!("{}{}", prefix, e), code, json, "")
 }
 
+/// 多图上传/外链转存的统一间隔：第 2 张起非回环 sleep 800ms。
+async fn pace_upload_interval(idx: usize, is_loopback: bool) {
+    if idx > 0 && !is_loopback {
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    }
+}
+
 async fn upload_preloaded_images(
     client: &xhh_cli::client::Client,
     items: &[(std::path::PathBuf, Vec<u8>, &'static str, u32, u32)],
@@ -787,11 +796,9 @@ async fn upload_preloaded_images(
 ) -> Result<Vec<String>, xhh_cli::write_api::UploadError> {
     use xhh_cli::write_api as w;
     let mut urls = Vec::with_capacity(items.len());
-    for (idx, (p, bytes, mime, w_, h_)) in items.iter().enumerate() {
-        if idx > 0 && !is_loopback {
-            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-        }
-        match w::upload_one_with_data(client, p, bytes, mime, *w_, *h_, cos_override).await {
+    for (idx, (p, bytes, mime, width, height)) in items.iter().enumerate() {
+        pace_upload_interval(idx, is_loopback).await;
+        match w::upload_one_with_data(client, p, bytes, mime, *width, *height, cos_override).await {
             Ok(u) => urls.push(u),
             Err(e) => return Err(e),
         }
@@ -1041,9 +1048,7 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
         let mut external_map: Vec<(String, String)> = Vec::new();
         if rehost_external {
             for (i, url) in rendered.external_images.iter().enumerate() {
-                if i > 0 && !is_loopback {
-                    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-                }
+                pace_upload_interval(i, is_loopback).await;
                 match w::rehost_external_image(&client, url).await {
                     Ok(new_url) => external_map.push((url.clone(), new_url)),
                     Err(e) => return upload_err_exit(e, json, "外链图片转存失败（未发帖）: "),
