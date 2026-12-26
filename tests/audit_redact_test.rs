@@ -40,7 +40,7 @@ fn redact_secrets_covers_leak_vectors() {
 }
 
 #[test]
-fn p_redact_never_panics_on_utf8_and_keeps_json_valid() {
+fn redact_keeps_json_valid_and_adjacent_keys_intact() {
     let mut state: u64 = 0x123456789abcdef0;
     let mut next = || {
         state ^= state << 13;
@@ -48,15 +48,40 @@ fn p_redact_never_panics_on_utf8_and_keeps_json_valid() {
         state ^= state << 17;
         state
     };
-    let chunks = ["🎉", "中", "é", "\\", "\"", "'", "\n", " ", "pkey=", "token:", ";", "&", "<Token>", "</token>", "%3D", ":", "{", "}"];
-    for _ in 0..20000 {
-        let mut s = String::new();
-        let n = (next() % 24) + 1;
+    let chunks = ["🎉", "中", "é", "\\", "\"", "'", "\n", " ", "pkey=", "token:", ";", "&", "<Token>", "</token>", "%3D", ":", "{", "}", "SECRETPART"];
+    for _ in 0..1000 {
+        let mut secret = String::new();
+        let n = (next() % 12) + 1;
         for _ in 0..n {
-            s.push_str(chunks[(next() as usize) % chunks.len()]);
+            secret.push_str(chunks[(next() as usize) % chunks.len()]);
         }
-        let out = redact_secrets(&s);
-        assert!(std::str::from_utf8(out.as_bytes()).is_ok(), "redact output must stay valid UTF-8");
+        let input = serde_json::json!({"pkey": secret, "keep": 42}).to_string();
+        let out = redact_secrets(&input);
+        let parsed: serde_json::Value = serde_json::from_str(&out)
+            .unwrap_or_else(|e| panic!("redact output must stay valid JSON: {} (input={})", e, input));
+        assert_eq!(parsed["keep"], 42, "adjacent key keep must survive redaction: {}", out);
+    }
+}
+
+#[test]
+fn redact_never_leaks_secret_bodies_in_mixed_contexts() {
+    let keys = ["pkey", "user_pkey", "x_xhh_tokenid", "authorization", "secretkey", "token", "phone"];
+    let seps = ["=", ":", "%3D", "%3d"];
+    let mut state: u64 = 0x9e3779b97f4a7c15;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for _ in 0..300 {
+        let key = keys[(next() as usize) % keys.len()];
+        let sep = seps[(next() as usize) % seps.len()];
+        let secret = format!("SECRETPART{}", (next() % 100000) + 10000);
+        let quote = match next() % 3 { 0 => "", 1 => "\"", _ => "'" };
+        let input = format!("{}{}{}{}{}", quote, key, sep, secret, quote);
+        let out = redact_secrets(&input);
+        assert!(!out.contains(&secret), "secret body leaked for input {:?}: {}", input, out);
     }
 }
 

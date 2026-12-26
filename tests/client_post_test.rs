@@ -66,22 +66,12 @@ async fn anonymous_client_keeps_default_heybox_id() {
 
 #[tokio::test]
 async fn post_network_failure_is_never_retried() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let c2 = count.clone();
-    std::thread::spawn(move || {
-        for s in listener.incoming() {
-            let Ok(stream) = s else { break };
-            c2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            drop(stream); // immediately close -> network failure
-        }
-    });
-    let client = Client::with_cookie_and_base_url(None, &format!("http://127.0.0.1:{}", port));
+    let srv = common::spawn_tcp_drop_server();
+    let client = Client::with_cookie_and_base_url(None, &srv.base_url);
     let err = client.post_form("/bbs/app/comment/create", &[], &[("text".into(), "hi".into())]).await.unwrap_err();
     assert!(matches!(err, ClientError::Network(_)), "{:?}", err);
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1, "write requests must not retry");
+    assert_eq!(srv.hits.load(std::sync::atomic::Ordering::SeqCst), 1, "write requests must not retry");
 }
 
 #[tokio::test]
@@ -112,4 +102,17 @@ fn query_falls_back_to_user_heybox_id_from_cookie() {
     let jar = xhh_cli::cookie::CookieJar::parse(&c.cookie_header().unwrap());
     let hbid = jar.get("heybox_id").filter(|s| !s.is_empty()).or_else(|| jar.get("user_heybox_id"));
     assert_eq!(hbid, Some("99988877"));
+}
+
+#[test]
+fn mock_server_survives_empty_connection() {
+    let srv = common::spawn_mock(|_, _| (200, vec![], r#"{"status":"ok","result":{}}"#.to_string()));
+    let port: u16 = srv.base_url.rsplit(':').next().unwrap().parse().unwrap();
+    {
+        let s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        drop(s);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let resp = common::raw_http_get(port, "/ping");
+    assert!(resp.starts_with("HTTP/1.1 200 OK"), "mock died after empty connection: {}", resp);
 }

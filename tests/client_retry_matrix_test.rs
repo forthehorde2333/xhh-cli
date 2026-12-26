@@ -1,8 +1,7 @@
 mod common;
 use common::spawn_mock;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
+use std::sync::atomic::Ordering;
 use xhh_cli::client::{envelope_result, Client, ClientError};
 
 fn msg_json(msg: &str) -> String {
@@ -28,21 +27,11 @@ async fn get_503_retries_once_and_succeeds() {
 
 #[tokio::test]
 async fn get_connection_error_does_not_retry() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let hits = Arc::new(AtomicUsize::new(0));
-    let hits2 = Arc::clone(&hits);
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(s) = stream else { break };
-            hits2.fetch_add(1, Ordering::SeqCst);
-            drop(s);
-        }
-    });
-    let c = Client::with_cookie_and_base_url(None, &format!("http://127.0.0.1:{}", port));
+    let srv = common::spawn_tcp_drop_server();
+    let c = Client::with_cookie_and_base_url(None, &srv.base_url);
     let r = c.request_raw("GET", "/t", &[], None).await;
     assert!(matches!(r, Err(ClientError::Network(_))), "expected Network error, got {:?}", r);
-    assert_eq!(hits.load(Ordering::SeqCst), 1, "non-timeout network error must not retry");
+    assert_eq!(srv.hits.load(Ordering::SeqCst), 1, "non-timeout network error must not retry");
 }
 
 #[tokio::test]
@@ -117,22 +106,12 @@ async fn post_write_never_retries_on_5xx_or_connection_error() {
         let _ = c.request_raw("POST", "/bbs/app/link/favour", &[], Some(&form)).await;
         assert_eq!(srv.call_count(), 1, "POST status={} must never retry", status);
     }
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let hits = Arc::new(AtomicUsize::new(0));
-    let hits2 = Arc::clone(&hits);
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(s) = stream else { break };
-            hits2.fetch_add(1, Ordering::SeqCst);
-            drop(s);
-        }
-    });
-    let c = Client::with_cookie_and_base_url(None, &format!("http://127.0.0.1:{}", port));
+    let srv = common::spawn_tcp_drop_server();
+    let c = Client::with_cookie_and_base_url(None, &srv.base_url);
     let form = [("text".to_string(), "hi".to_string())];
     let r = c.request_raw("POST", "/bbs/app/link/favour", &[], Some(&form)).await;
     assert!(matches!(r, Err(ClientError::Network(_))));
-    assert_eq!(hits.load(Ordering::SeqCst), 1, "POST network error must never retry");
+    assert_eq!(srv.hits.load(Ordering::SeqCst), 1, "POST network error must never retry");
 }
 
 #[test]

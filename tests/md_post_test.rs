@@ -1,15 +1,12 @@
 mod common;
+use std::path::Path;
 use common::spawn_mock;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use xhh_cli::md_post::*;
 
-fn tmp_dir(tag: &str) -> PathBuf {
-    static N: AtomicU64 = AtomicU64::new(0);
-    let p = std::env::temp_dir().join(format!("xhh-md-{}-{}-{}", tag, std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-    let _ = std::fs::remove_dir_all(&p);
-    std::fs::create_dir_all(p.join("bin")).unwrap();
-    p
+fn tmp_dir(tag: &str) -> common::TempHome {
+    let th = common::TempHome::new(&format!("md-{}", tag));
+    std::fs::create_dir_all(th.path.join("bin")).unwrap();
+    th
 }
 fn make_png(path: &Path) -> Vec<u8> {
     // 最小 PNG 头 24 字节（image_dimensions 读取 IHDR 宽高）
@@ -113,57 +110,34 @@ fn cli_md_render_and_post_arg_validation_and_dry_run() {
 
 #[test]
 fn cli_post_markdown_yes_uploads_and_rehost_external_flag() {
-    use std::io::{Read, Write};
-    // 自写 mock 以响应 COS PUT
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let reqs = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let reqs_c = reqs.clone();
-    std::thread::spawn(move || {
-        for s in listener.incoming() {
-            let Ok(mut s) = s else { break };
-            let mut buf = Vec::new(); let mut tmp = [0u8; 2048];
-            loop {
-                match s.read(&mut tmp) { Ok(0) => break, Ok(n) => { buf.extend_from_slice(&tmp[..n]); if String::from_utf8_lossy(&buf).contains("\r\n\r\n") {
-                    let st = String::from_utf8_lossy(&buf);
-                    let cl: usize = st.lines().find(|l| l.to_ascii_lowercase().starts_with("content-length:")).and_then(|l| l.split(":").nth(1)).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
-                    if buf.len() >= st.find("\r\n\r\n").unwrap() + 4 + cl { break; }
-                } }, Err(_) => break }
-            }
-            let raw = String::from_utf8_lossy(&buf).to_string();
-            let path = raw.split_whitespace().nth(1).unwrap_or("").to_string();
-            let body = raw.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
-            reqs_c.lock().unwrap().push(format!("{} {}", raw.split_whitespace().next().unwrap_or(""), path));
-            let resp_body = if path.contains("upload/info") { r#"{"status":"ok","result":{"keys":["/k/a.png"],"region":"ap-shanghai","bucket":"imgheybox-1251007209"}}"#.to_string() }
-            else if path.contains("upload/token") { r#"{"status":"ok","result":{"credentials":{"tmpSecretId":"sid","tmpSecretKey":"skey","sessionToken":"stok"}}}"#.to_string() }
-            else if path.contains("upload/callback") { r#"{"status":"ok","result":{"preview_urls":["https://cos.example/k/a.png"]}}"#.to_string() }
-            else if path.contains("copy/image") { r#"{"status":"ok","result":{"url":"https://cos.example/rehosted.png"}}"#.to_string() }
-            else if path.contains("/link/post") { r#"{"status":"ok","result":{"link_id":888}}"#.to_string() }
-            else { "{}" .to_string() };
-            let out = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", resp_body.len(), resp_body);
-            let _ = s.write_all(out.as_bytes()); let _ = s.flush();
-            let _ = body;
-        }
+    let srv = spawn_mock(|_, req| {
+        let path = req.path.as_str();
+        let body = if path.contains("upload/info") { r#"{"status":"ok","result":{"keys":["/k/a.png"],"region":"ap-shanghai","bucket":"imgheybox-1251007209"}}"#.to_string() }
+        else if path.contains("upload/token") { r#"{"status":"ok","result":{"credentials":{"tmpSecretId":"sid","tmpSecretKey":"skey","sessionToken":"stok"}}}"#.to_string() }
+        else if path.contains("upload/callback") { r#"{"status":"ok","result":{"preview_urls":["https://cos.example/k/a.png"]}}"#.to_string() }
+        else if path.contains("copy/image") { r#"{"status":"ok","result":{"url":"https://cos.example/rehosted.png"}}"#.to_string() }
+        else if path.contains("/link/post") { r#"{"status":"ok","result":{"link_id":888}}"#.to_string() }
+        else { "{}".to_string() };
+        (200, vec![], body)
     });
-    let base = format!("http://127.0.0.1:{}", addr.port());
+    let base = srv.base_url.clone();
     let dir = tmp_dir("pmyes");
     make_png(&dir.join("local.png"));
     std::fs::write(dir.join("m.md"), "正文 ![l](local.png) ![e](https://external.example/e.png)").unwrap();
     std::fs::write(dir.join("bin/cookies.json"), r#"{"cookie":"user_pkey=PK_M","pkey":"PK_M"}"#).unwrap();
-    // 1. 不带 --rehost-external
     let (c1, o1, e1) = run_cli(&dir, &base, &["post", "--title", "标题", "--md-file", dir.join("m.md").to_str().unwrap(), "--yes"]);
     assert_eq!(c1, 0, "{} {}", o1, e1);
     {
-        let r = reqs.lock().unwrap();
-        assert!(!r.iter().any(|x| x.contains("copy/image")), "should not rehost without flag: {:?}", *r);
-        assert!(r.iter().any(|x| x.contains("/bbs/app/api/link/post")));
+        let r = srv.requests.lock().unwrap();
+        assert!(!r.iter().any(|x| x.path.contains("copy/image")), "should not rehost without flag");
+        assert!(r.iter().any(|x| x.path.contains("/bbs/app/api/link/post")));
     }
-    // 2. 带 --rehost-external
-    reqs.lock().unwrap().clear();
+    srv.requests.lock().unwrap().clear();
     let (c2, o2, e2) = run_cli(&dir, &base, &["post", "--title", "标题", "--text", "![e](https://external.example/e.png)", "--markdown", "--rehost-external", "--yes"]);
     assert_eq!(c2, 0, "{} {}", o2, e2);
-    assert!(reqs.lock().unwrap().iter().any(|x| x.contains("copy/image")), "should rehost with flag");
+    assert!(srv.requests.lock().unwrap().iter().any(|x| x.path.contains("copy/image")), "should rehost with flag");
 }
+
 #[test]
 fn characterization_strip_html_basic_and_html_to_plain_text() {
     use xhh_cli::post_content::{html_to_plain_text, strip_html_basic};

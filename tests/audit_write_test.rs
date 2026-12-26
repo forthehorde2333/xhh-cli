@@ -1,15 +1,13 @@
 mod common;
 use common::spawn_mock;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-fn tmp_home(tag: &str) -> PathBuf {
-    static N: AtomicU64 = AtomicU64::new(0);
-    let p = std::env::temp_dir().join(format!("xhh-audit-wr-{}-{}-{}", tag, std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-    let _ = std::fs::remove_dir_all(&p);
+fn tmp_home(tag: &str) -> common::TempHome {
+    let th = common::TempHome::new(&format!("audit-wr-{}", tag));
+    let p = th.path.clone();
     std::fs::create_dir_all(home_bin(&p)).unwrap();
     std::fs::write(home_bin(&p).join("cookies.json"), serde_json::json!({"cookie":"user_pkey=PK_WRITE_TEST","pkey":"PK_WRITE_TEST"}).to_string()).unwrap();
-    p
+    th
 }
 fn home_bin(p: &std::path::Path) -> PathBuf { p.join("bin") }
 

@@ -1,14 +1,11 @@
 mod common;
 use common::spawn_mock;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-fn tmp_home(tag: &str) -> PathBuf {
-    static N: AtomicU64 = AtomicU64::new(0);
-    let p = std::env::temp_dir().join(format!("xhh-cr3-{}-{}-{}", tag, std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-    let _ = std::fs::remove_dir_all(&p);
-    std::fs::create_dir_all(p.join("bin")).unwrap();
-    p
+fn tmp_home(tag: &str) -> common::TempHome {
+    let th = common::TempHome::new(&format!("cr3-{}", tag));
+    std::fs::create_dir_all(th.path.join("bin")).unwrap();
+    th
 }
 fn run_cli(home: &PathBuf, base: &str, args: &[&str]) -> (i32, String, String) {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_xhh-cli"))

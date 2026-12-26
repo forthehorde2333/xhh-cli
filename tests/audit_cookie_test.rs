@@ -82,10 +82,17 @@ fn save_store_unchanged_skips_write_and_concurrent_no_tmp_left() {
     let j1 = CookieJar::parse("user_pkey=PK_A; heybox_id=123");
     save_store(&home, &j1, None).unwrap();
     let t1 = std::fs::read_to_string(home.join("bin/cookies.json")).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let m1 = std::fs::metadata(home.join("bin/cookies.json")).unwrap().modified().unwrap();
     save_store(&home, &j1, None).unwrap();
     let t2 = std::fs::read_to_string(home.join("bin/cookies.json")).unwrap();
+    let m2 = std::fs::metadata(home.join("bin/cookies.json")).unwrap().modified().unwrap();
     assert_eq!(t1, t2, "unchanged jar rewrote cookies.json");
+    assert_eq!(m1, m2, "unchanged jar must not rewrite cookies.json (mtime changed)");
+    // 确认不同内容会真正写盘（证明 mtime 断言有效）
+    let j2 = CookieJar::parse("user_pkey=PK_A; heybox_id=999");
+    save_store(&home, &j2, None).unwrap();
+    let m3 = std::fs::metadata(home.join("bin/cookies.json")).unwrap().modified().unwrap();
+    assert!(m3 > m2 || std::fs::read_to_string(home.join("bin/cookies.json")).unwrap().contains("999"), "changed jar must rewrite");
 
     std::thread::scope(|scope| {
         for t in 0..8 {

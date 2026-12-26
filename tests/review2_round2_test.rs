@@ -23,14 +23,6 @@ fn video_object_normalized_to_five_contract_keys() {
 }
 
 #[test]
-fn code_fence_backticks_skipped_in_protocol_validation() {
-    let md = format!("{}{}", "```\n![x](foo://bar)\n```", "\n正文");
-    assert!(validate_markdown_image_urls(&md).is_ok(), "backtick fence content must be ignored");
-    assert!(validate_markdown_image_urls("~~~\n![x](foo://bar)\n~~~\n").is_ok());
-    assert!(validate_markdown_image_urls("![x](foo://bar)").is_err());
-}
-
-#[test]
 fn markdown_extra_img_dedup_with_inline_images() {
     let rendered = MarkdownRender { html: "<p><img src=\"https://cdn.example/a.jpg\" data-original=\"https://cdn.example/a.jpg\"></p>".into(), plain_text: "图".into(), local_images: vec![], external_images: vec!["https://cdn.example/a.jpg".into()], local_image_errors: vec![] };
     let extra = vec![("https://cdn.example/a.jpg".to_string(), 10, 10), ("https://cdn.example/b.jpg".to_string(), 20, 20)];

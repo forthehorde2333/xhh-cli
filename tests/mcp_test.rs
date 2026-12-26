@@ -4,15 +4,12 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 
-fn tmp_home(tag: &str) -> PathBuf {
-    static N: AtomicU64 = AtomicU64::new(0);
-    let p = std::env::temp_dir().join(format!("xhh-mcp-{}-{}-{}", tag, std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-    let _ = std::fs::remove_dir_all(&p);
-    std::fs::create_dir_all(p.join("bin")).unwrap();
-    std::fs::write(p.join("bin/cookies.json"), r#"{"cookie":"user_pkey=PK_MCP_SECRET","pkey":"PK_MCP_SECRET"}"#).unwrap();
-    p
+fn tmp_home(tag: &str) -> common::TempHome {
+    let th = common::TempHome::new(&format!("mcp-{}", tag));
+    std::fs::create_dir_all(th.path.join("bin")).unwrap();
+    std::fs::write(th.path.join("bin/cookies.json"), r#"{"cookie":"user_pkey=PK_MCP_SECRET","pkey":"PK_MCP_SECRET"}"#).unwrap();
+    th
 }
 
 fn spawn_mcp(home: &PathBuf, base_url: &str, extra_args: &[&str]) -> (std::process::Child, std::process::ChildStdin, BufReader<std::process::ChildStdout>) {
