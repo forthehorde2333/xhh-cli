@@ -90,6 +90,8 @@ pub struct LocalImageInfo {
     pub width: u32,
     pub height: u32,
     pub mime: String,
+    #[serde(skip)]
+    pub bytes: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone)]
@@ -230,11 +232,12 @@ fn render_image(label: &str, url: &str, ctx: &mut RenderCtx, out_text: &mut Stri
         else {
             let idx = ctx.local_images.len();
             let mut w = 0; let mut h = 0; let mut mime = String::from("image/png");
-            match crate::write_api::inspect_local_image_meta(&canon) {
-                Ok((m, iw, ih)) => { mime = m; w = iw; h = ih; }
+            let mut bytes: Option<Vec<u8>> = None;
+            match crate::write_api::read_local_image(&canon) {
+                Ok((b, m, iw, ih)) => { mime = m.to_string(); w = iw; h = ih; bytes = Some(b); }
                 Err(e) => { ctx.local_image_errors.push(e); }
             }
-            ctx.local_images.push(LocalImageInfo { index: idx, path: canon.clone(), width: w, height: h, mime });
+            ctx.local_images.push(LocalImageInfo { index: idx, path: canon.clone(), width: w, height: h, mime, bytes });
             ctx.local_paths.push(canon);
             idx
         };

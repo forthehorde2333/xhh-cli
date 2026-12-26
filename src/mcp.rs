@@ -31,7 +31,7 @@ fn tool_def(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
     json!({"name": name, "description": desc, "inputSchema": {"type": "object", "properties": props, "required": required}})
 }
 fn s_schema() -> Value { json!({"type":"string"}) }
-fn u_schema() -> Value { json!({"type":"integer","minimum":0}) }
+fn u_schema() -> Value { json!({"type":"integer","minimum":1}) }
 
 impl McpServer {
     pub fn new(client: Client, opts: McpOptions) -> Self {

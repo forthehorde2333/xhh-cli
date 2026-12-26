@@ -193,7 +193,6 @@ mod output_dir_test {
         assert_eq!(d, std::path::PathBuf::from("D:/Atlas/output/xhh-cli"));
         let d2 = resolve_output_dir_from(false, None, None, Path::new("C:/Users/u/.xhh-cli"));
         assert_eq!(d2, std::path::PathBuf::from("C:/Users/u/.xhh-cli"));
-        assert_eq!(d, std::path::PathBuf::from("D:/Atlas/output/xhh-cli"));
     }
 }
 

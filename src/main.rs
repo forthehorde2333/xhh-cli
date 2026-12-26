@@ -777,6 +777,8 @@ fn upload_err_exit(e: xhh_cli::write_api::UploadError, json: bool, prefix: &str)
     let code = e.exit_code();
     if !json && code == 6 {
         eprintln!("提示：写操作冷却中或触发频率限制，请等待后重试（本工具不会自动重发）");
+    } else if !json && code == 5 {
+        eprintln!("提示：触发验证码风控，请稍后手动重试（本工具不会自动重发）");
     }
     write_json_err(&format!("{}{}", prefix, e), code, json, "")
 }
@@ -790,7 +792,7 @@ async fn pace_upload_interval(idx: usize, is_loopback: bool) {
 
 async fn upload_preloaded_images(
     client: &xhh_cli::client::Client,
-    items: &[(std::path::PathBuf, Vec<u8>, &'static str, u32, u32)],
+    items: &[(std::path::PathBuf, Vec<u8>, String, u32, u32)],
     cos_override: Option<&str>,
     is_loopback: bool,
 ) -> Result<Vec<String>, xhh_cli::write_api::UploadError> {
@@ -816,10 +818,10 @@ async fn run_upload_cmd(cmd: &Command) -> ExitCode {
     if imgs.is_empty() {
         return write_json_err("upload 至少需要一张图片路径", 2, json, "");
     }
-    let mut preloaded: Vec<(std::path::PathBuf, Vec<u8>, &'static str, u32, u32)> = Vec::new();
+    let mut preloaded: Vec<(std::path::PathBuf, Vec<u8>, String, u32, u32)> = Vec::new();
     for p in imgs {
         match w::read_local_image(p) {
-            Ok((bytes, mime, w, h)) => preloaded.push((p.clone(), bytes, mime, w, h)),
+            Ok((bytes, mime, w, h)) => preloaded.push((p.clone(), bytes, mime.to_string(), w, h)),
             Err(e) => return write_json_err(&e, 2, json, ""),
         }
     }
@@ -904,10 +906,10 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
         if title.trim().is_empty() || text.trim().is_empty() {
             return write_json_err("帖子标题和正文不能为空", 2, json, "");
         }
-        let mut preloaded: Vec<(std::path::PathBuf, Vec<u8>, &'static str, u32, u32)> = Vec::new();
+        let mut preloaded: Vec<(std::path::PathBuf, Vec<u8>, String, u32, u32)> = Vec::new();
         for (idx, p) in imgs.iter().enumerate() {
             match w::read_local_image(p) {
-                Ok((b, mime, iw, ih)) => preloaded.push((p.clone(), b, mime, iw, ih)),
+                Ok((b, mime, iw, ih)) => preloaded.push((p.clone(), b, mime.to_string(), iw, ih)),
                 Err(e) => return write_json_err(&format!("第 {} 张图片（{}）读取失败：{}", idx + 1, p.display(), e), 2, json, ""),
             }
         }
@@ -985,10 +987,10 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
         return write_json_err(&rendered.local_image_errors.join("；"), 2, json, "");
     }
     // 额外 --img 预检
-    let mut extra_preloaded: Vec<(std::path::PathBuf, Vec<u8>, &'static str, u32, u32)> = Vec::new();
+    let mut extra_preloaded: Vec<(std::path::PathBuf, Vec<u8>, String, u32, u32)> = Vec::new();
     for (idx, p) in imgs.iter().enumerate() {
         match w::read_local_image(p) {
-            Ok((b, mime, iw, ih)) => extra_preloaded.push((p.clone(), b, mime, iw, ih)),
+            Ok((b, mime, iw, ih)) => extra_preloaded.push((p.clone(), b, mime.to_string(), iw, ih)),
             Err(e) => return write_json_err(&format!("第 {} 张 --img 图片（{}）读取失败：{}", idx + 1, p.display(), e), 2, json, ""),
         }
     }
@@ -1024,11 +1026,14 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
         let mut uploaded_local: Vec<(std::path::PathBuf, String)> = Vec::new();
         let is_loopback = xhh_cli::throttle::is_loopback_url(&client.base_url);
         let cos_ov = std::env::var("XHH_COS_BASE_URL_OVERRIDE").ok();
-        let mut preloaded_local: Vec<(std::path::PathBuf, Vec<u8>, &'static str, u32, u32)> = Vec::new();
+        let mut preloaded_local: Vec<(std::path::PathBuf, Vec<u8>, String, u32, u32)> = Vec::new();
         for im in &rendered.local_images {
-            match w::read_local_image(&im.path) {
-                Ok((b, mime, iw, ih)) => preloaded_local.push((im.path.clone(), b, mime, iw, ih)),
-                Err(e) => return write_json_err(&e, 2, json, ""),
+            match &im.bytes {
+                Some(b) => preloaded_local.push((im.path.clone(), b.clone(), im.mime.clone(), im.width, im.height)),
+                None => match w::read_local_image(&im.path) {
+                    Ok((b, mime, iw, ih)) => preloaded_local.push((im.path.clone(), b, mime.to_string(), iw, ih)),
+                    Err(e) => return write_json_err(&e, 2, json, ""),
+                },
             }
         }
         let local_urls = match upload_preloaded_images(&client, &preloaded_local, cos_ov.as_deref(), is_loopback).await {

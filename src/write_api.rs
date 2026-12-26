@@ -207,30 +207,30 @@ pub fn cos_put_url(bucket: &str, region: &str, key: &str) -> String {
     format!("https://{}.cos.{}.myqcloud.com{}", bucket, region, uri)
 }
 
-fn extract_credentials(res: &serde_json::Value) -> Result<(String, String, String, String, String), String> {
-    let cred = res.get("credentials").ok_or("upload_token 响应缺少 credentials")?;
+fn extract_credentials(res: &serde_json::Value) -> Result<(String, String, String, String, String), UploadError> {
+    let cred = res.get("credentials").ok_or_else(|| UploadError::from(ClientError::Business("upload_token 响应缺少 credentials".to_string())))?;
     let sid = cred.get("tmpSecretId").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let skey = cred.get("tmpSecretKey").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let token = cred.get("sessionToken").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let parse_ts = |v: Option<&serde_json::Value>, fallback: i64| -> Result<String, String> {
+    let parse_ts = |v: Option<&serde_json::Value>, fallback: i64| -> Result<String, UploadError> {
         match v {
             None => Ok(fallback.to_string()),
             Some(serde_json::Value::Null) => Ok(fallback.to_string()),
             Some(serde_json::Value::String(s)) => {
                 let t = s.trim();
                 if t.is_empty() || t.parse::<u64>().is_err() {
-                    return Err("upload_token credentials 时间戳格式异常".to_string());
+                    return Err(UploadError::from(ClientError::Business("upload_token credentials 时间戳格式异常".to_string())));
                 }
                 Ok(t.to_string())
             }
             Some(serde_json::Value::Number(n)) => Ok(n.to_string()),
-            Some(_) => Err("upload_token credentials 时间戳格式异常".to_string()),
+            Some(_) => Err(UploadError::from(ClientError::Business("upload_token credentials 时间戳格式异常".to_string()))),
         }
     };
     let st = parse_ts(res.get("startTime"), chrono::Utc::now().timestamp() - 60)?;
     let et = parse_ts(res.get("expiredTime"), chrono::Utc::now().timestamp() + 3600)?;
     if sid.is_empty() || skey.is_empty() || token.is_empty() {
-        return Err("upload_token credentials 字段不完整".to_string());
+        return Err(UploadError::from(ClientError::Business("upload_token credentials 字段不完整".to_string())));
     }
     Ok((sid, skey, token, st, et))
 }
@@ -296,13 +296,13 @@ pub async fn upload_one_with_data(client: &Client, path: &Path, bytes: &[u8], mi
     let tok_form = vec![
         ("bucket".to_string(), bucket.clone()),
         ("keys".to_string(), serde_json::Value::Array(keys.clone()).to_string()),
-        ("mimetypes".to_string(), serde_json::to_string(&mimetypes).map_err(|e| e.to_string())?),
+        ("mimetypes".to_string(), serde_json::to_string(&mimetypes).map_err(|e| UploadError::from(ClientError::Business(e.to_string())))?),
     ];
     let tok = client.post_form(ENDPOINT_UPLOAD_TOKEN, &[], &tok_form).await.map_err(UploadError::Client)?;
     let (sid, skey, token, st, et) = extract_credentials(&tok)?;
     let sign_time = format!("{};{}", st, et);
 
-    let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(120)).build().map_err(|e| e.to_string())?;
+    let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(120)).build().map_err(|e| UploadError::from(ClientError::Business(e.to_string())))?;
     for key_val in &keys {
         let key = key_val.as_str().unwrap_or("");
         let uri = if key.starts_with('/') { key.to_string() } else { format!("/{}", key) };
