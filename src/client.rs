@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::cookie::{load_store, redact_secrets, save_store, CookieJar};
+use crate::cookie::{redact_secrets, save_store, try_load_store, CookieJar};
 use crate::sign::generate_code;
 use md5::{Digest, Md5};
 
@@ -15,13 +15,21 @@ pub fn base_url_from_env() -> String {
 }
 
 /// Percent-encode a query value (application/x-www-form-urlencoded style, space -> %20).
+const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+fn push_hex_byte(out: &mut String, b: u8) {
+    out.push('%');
+    out.push(HEX[(b >> 4) as usize] as char);
+    out.push(HEX[(b & 0x0f) as usize] as char);
+}
+
 pub fn urlencode(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.as_bytes() {
-        match *b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
             b' ' => out.push_str("%20"),
-            _ => out.push_str(&format!("%{:02X}", b)),
+            _ => push_hex_byte(&mut out, b),
         }
     }
     out
@@ -31,45 +39,64 @@ pub fn urlencode(s: &str) -> String {
 /// space -> '+', safe set 'A-Za-z0-9-_.~', everything else uppercase %XX.
 pub fn form_encode(pairs: &[(String, String)]) -> String {
     fn enc(s: &str) -> String {
-        let mut out = String::new();
-        for b in s.as_bytes() {
-            match *b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
+        let mut out = String::with_capacity(s.len());
+        for &b in s.as_bytes() {
+            match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
                 b' ' => out.push('+'),
-                _ => out.push_str(&format!("%{:02X}", b)),
+                _ => push_hex_byte(&mut out, b),
             }
         }
         out
     }
-    pairs.iter().map(|(k, v)| format!("{}={}", enc(k), enc(v))).collect::<Vec<_>>().join("&")
+    let mut out = String::new();
+    for (i, (k, v)) in pairs.iter().enumerate() {
+        if i > 0 { out.push('&'); }
+        out.push_str(&enc(k));
+        out.push('=');
+        out.push_str(&enc(v));
+    }
+    out
 }
+
+const COMMON: [(&str, &str); 11] = [
+    ("client_type", "heybox_chat"),
+    ("x_client_type", "web"),
+    ("os_type", "web"),
+    ("x_os_type", "Windows"),
+    ("device_info", "Chrome"),
+    ("x_app", "heybox_chat"),
+    ("version", "999.0.3"),
+    ("web_version", "1.0.0"),
+    ("chat_os_type", "web"),
+    ("chat_version", "1.24.4"),
+    ("chat_exe_version", ""),
+];
 
 fn build_query_with_heybox(endpoint: &str, params: &[(&str, String)], ts: u64, nonce: &str, heybox_id: Option<&str>) -> String {
     let hkey = generate_code(endpoint, ts + 1, nonce);
-    let mut pairs: Vec<(String, String)> = params.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
     let hbid = heybox_id.filter(|s| !s.is_empty()).unwrap_or("36331242");
-    for (k, v) in [
-        ("client_type", "heybox_chat"),
-        ("x_client_type", "web"),
-        ("os_type", "web"),
-        ("x_os_type", "Windows"),
-        ("device_info", "Chrome"),
-        ("x_app", "heybox_chat"),
-        ("version", "999.0.3"),
-        ("web_version", "1.0.0"),
-        ("chat_os_type", "web"),
-        ("chat_version", "1.24.4"),
-        ("chat_exe_version", ""),
-        ("heybox_id", hbid),
-    ] {
-        pairs.push((k.to_string(), v.to_string()));
+    let mut raw: Vec<(&str, String)> = Vec::with_capacity(params.len() + 17);
+    for (k, v) in params {
+        raw.push((*k, v.clone()));
     }
-    pairs.push(("hkey".to_string(), hkey));
-    pairs.push(("_time".to_string(), ts.to_string()));
-    pairs.push(("nonce".to_string(), nonce.to_string()));
-    pairs.push(("imei".to_string(), "58dcf9f48bba35a0".to_string()));
-    pairs.push(("build".to_string(), "783".to_string()));
-    pairs.iter().map(|(k, v)| format!("{}={}", urlencode(k), urlencode(v))).collect::<Vec<_>>().join("&")
+    for (k, v) in COMMON {
+        raw.push((k, v.to_string()));
+    }
+    raw.push(("heybox_id", hbid.to_string()));
+    raw.push(("hkey", hkey));
+    raw.push(("_time", ts.to_string()));
+    raw.push(("nonce", nonce.to_string()));
+    raw.push(("imei", "58dcf9f48bba35a0".to_string()));
+    raw.push(("build", "783".to_string()));
+    let mut out = String::new();
+    for (i, (k, v)) in raw.iter().enumerate() {
+        if i > 0 { out.push('&'); }
+        out.push_str(&urlencode(k));
+        out.push('=');
+        out.push_str(&urlencode(v));
+    }
+    out
 }
 
 /// Build the query string for a GET request.
@@ -85,7 +112,12 @@ pub fn make_nonce(ts: u64) -> String {
     let mut h = Md5::new();
     h.update(format!("{}{}", ts, r).as_bytes());
     let bytes = h.finalize();
-    bytes.iter().map(|b| format!("{:02X}", b)).collect()
+    let mut out = String::with_capacity(32);
+    for b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 /// Format a network failure message; timeouts get an explicit hint, and all
@@ -235,26 +267,24 @@ impl Client {
         }
         let ts = chrono::Utc::now().timestamp() as u64;
         let nonce = make_nonce(ts);
-        let ck_init = self.cookie_header();
-        let query = if let Some(ref cookie) = ck_init {
-            let jar = CookieJar::parse(cookie);
-            let hbid = jar.get("heybox_id").filter(|s| !s.is_empty()).or_else(|| jar.get("user_heybox_id"));
-            let refs: Vec<(&str, String)> = params.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-            build_query_with_heybox(endpoint, &refs, ts, &nonce, hbid)
-        } else {
-            let refs: Vec<(&str, String)> = params.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-            build_query(endpoint, &refs, ts, &nonce)
-        };
-        let url = format!("{}{}?{}", self.base_url, endpoint, query);
+        let mut url = self.build_signed_url(endpoint, params, &self.cookie_header(), ts, &nonce);
+        let mut last_timeout = false;
 
         let max_attempts = if method.eq_ignore_ascii_case("GET") { 2 } else { 1 };
         let mut last_err: Option<ClientError> = None;
+        let mut last_set_cookies: Vec<String> = Vec::new();
+        let mut last_success: Option<bool> = None;
 
         for attempt in 0..max_attempts {
             if attempt > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(800)).await;
                 if !crate::throttle::is_loopback_url(&self.base_url) {
                     crate::throttle::throttle_request(endpoint).await;
+                }
+                if last_timeout {
+                    let ts = chrono::Utc::now().timestamp() as u64;
+                    let nonce = make_nonce(ts);
+                    url = self.build_signed_url(endpoint, params, &self.cookie_header(), ts, &nonce);
                 }
             }
             let mut req = if method.eq_ignore_ascii_case("POST") {
@@ -275,26 +305,32 @@ impl Client {
                 Ok(r) => r,
                 Err(e) => {
                     let is_timeout = e.is_timeout();
+                    last_timeout = is_timeout;
                     last_err = Some(ClientError::Network(format_network_error(is_timeout, &redact_secrets(&e.to_string()))));
                     if method.eq_ignore_ascii_case("GET") && is_timeout {
                         continue;
                     }
+                    self.flush_last_set_cookies(&last_set_cookies, last_success);
                     return Err(last_err.unwrap());
                 }
             };
 
+            last_timeout = false;
             let status = resp.status();
             let set_cookies: Vec<String> = resp.headers().get_all("set-cookie").iter().filter_map(|v| v.to_str().ok()).map(|s| s.to_string()).collect();
-            self.persist_cookies(&set_cookies);
+            last_set_cookies = set_cookies;
+            last_success = Some(status.is_success());
 
             let text = match resp.text().await {
                 Ok(t) => t,
                 Err(e) => {
                     let is_timeout = e.is_timeout();
+                    last_timeout = is_timeout;
                     last_err = Some(ClientError::Network(format!("读取响应失败: {}", redact_secrets(&e.to_string()))));
                     if method.eq_ignore_ascii_case("GET") && is_timeout {
                         continue;
                     }
+                    self.flush_last_set_cookies(&last_set_cookies, last_success);
                     return Err(last_err.unwrap());
                 }
             };
@@ -310,16 +346,19 @@ impl Client {
                     )));
                     let code = status.as_u16();
                     if code == 429 {
+                        self.flush_last_set_cookies(&last_set_cookies, last_success);
                         return Err(ClientError::RateLimited("触发频率限制 HTTP 429，请冷却 3–10 分钟后再试，切勿立即重试".to_string()));
                     }
                     if method.eq_ignore_ascii_case("GET") && matches!(code, 502..=504) {
                         continue;
                     }
+                    self.flush_last_set_cookies(&last_set_cookies, last_success);
                     return Err(last_err.unwrap());
                 }
             };
 
             if parsed.get("status").and_then(|v| v.as_str()) == Some("show_captcha") {
+                self.flush_last_set_cookies(&last_set_cookies, last_success);
                 return Err(ClientError::CaptchaRequired(
                     "触发验证码风控（x_xhh_tokenid 缺失或失效），请运行 xhh-cli login token 或重新登录".to_string(),
                 ));
@@ -329,6 +368,7 @@ impl Client {
             let freq_hit = is_freq_text(msg_str);
             if status.as_u16() == 429 || freq_hit {
                 let clean = if freq_hit { format!("触发频率限制：{}", msg_str) } else { format!("触发频率限制 HTTP 429（{}），请冷却 3–10 分钟后再试", msg_str) };
+                self.flush_last_set_cookies(&last_set_cookies, last_success);
                 return Err(ClientError::RateLimited(crate::cookie::redact_secrets(&clean)));
             }
             if !status.is_success() {
@@ -337,20 +377,33 @@ impl Client {
                 if method.eq_ignore_ascii_case("GET") && matches!(status.as_u16(), 502..=504) {
                     continue;
                 }
+                self.flush_last_set_cookies(&last_set_cookies, last_success);
                 return Err(last_err.unwrap());
             }
-            return Ok((parsed, set_cookies));
+            self.persist_cookies(&last_set_cookies, status.is_success());
+            return Ok((parsed, last_set_cookies));
         }
 
+        self.flush_last_set_cookies(&last_set_cookies, last_success);
         Err(last_err.unwrap_or_else(|| ClientError::Network("未知网络错误".to_string())))
     }
 
-    fn persist_cookies(&self, set_cookies: &[String]) {
+    fn flush_last_set_cookies(&self, set_cookies: &[String], is_success: Option<bool>) {
+        if set_cookies.is_empty() {
+            return;
+        }
+        self.persist_cookies(set_cookies, is_success.unwrap_or(false));
+    }
+
+    fn persist_cookies(&self, set_cookies: &[String], is_success: bool) {
         if set_cookies.is_empty() {
             return;
         }
         let mut jar = if let Some(ref home) = self.persist_home {
-            load_store(home)
+            match try_load_store(home) {
+                Ok(j) => j,
+                Err(_) => return,
+            }
         } else {
             match self.cookie_header() {
                 Some(h) => CookieJar::parse(&h),
@@ -358,6 +411,12 @@ impl Client {
             }
         };
         for sc in set_cookies {
+            let name = sc.split(';').next().and_then(|p| p.split_once('=')).map(|(k, _)| k.trim()).unwrap_or("");
+            let empty_value = sc.split(';').next().and_then(|p| p.split_once('=')).map(|(_, v)| v.trim().is_empty()).unwrap_or(false);
+            let is_login_key = name == "user_pkey" || name == "pkey";
+            if !is_success && is_login_key && empty_value {
+                continue;
+            }
             jar.absorb_set_cookie(sc);
         }
         if let Some(ref home) = self.persist_home {
@@ -367,6 +426,28 @@ impl Client {
         if let Ok(mut guard) = self.cookie_inner.lock() {
             *guard = if hdr.is_empty() { None } else { Some(hdr) };
         }
+    }
+
+    pub fn refresh_cookie_from_home(&self, home: &Path) {
+        let jar = try_load_store(home).unwrap_or_default();
+        let hdr = jar.to_header();
+        if let Ok(mut guard) = self.cookie_inner.lock() {
+            *guard = if hdr.is_empty() { None } else { Some(hdr) };
+        }
+    }
+
+
+    pub fn build_signed_url(&self, endpoint: &str, params: &[(String, String)], cookie: &Option<String>, ts: u64, nonce: &str) -> String {
+        let query = if let Some(cookie) = cookie {
+            let jar = CookieJar::parse(cookie);
+            let hbid = jar.get("heybox_id").filter(|s| !s.is_empty()).or_else(|| jar.get("user_heybox_id"));
+            let refs: Vec<(&str, String)> = params.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            build_query_with_heybox(endpoint, &refs, ts, nonce, hbid)
+        } else {
+            let refs: Vec<(&str, String)> = params.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            build_query(endpoint, &refs, ts, nonce)
+        };
+        format!("{}{}?{}", self.base_url, endpoint, query)
     }
 
     pub async fn post_form(
@@ -385,11 +466,6 @@ impl Client {
         envelope_result(v)
     }
 
-    pub async fn get_json(&self, endpoint: &str, params: &[(&str, String)]) -> Result<serde_json::Value, ClientError> {
-        let owned: Vec<(String, String)> = params.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
-        let (v, _) = self.request_raw("GET", endpoint, &owned, None).await?;
-        Ok(v)
-    }
 }
 
 impl Default for Client {

@@ -130,60 +130,42 @@ pub fn cookie_store_path(home: &Path) -> PathBuf {
     home.join("bin").join("cookies.json")
 }
 
-pub fn load_store(home: &Path) -> CookieJar {
+pub fn try_load_store(home: &Path) -> Result<CookieJar, String> {
     let path = cookie_store_path(home);
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return CookieJar::default();
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(CookieJar::default()),
+        Err(e) => return Err(format!("读取凭据文件失败: {}", e)),
     };
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return CookieJar::default();
-    };
+    let val = serde_json::from_str::<serde_json::Value>(&text)
+        .map_err(|e| format!("凭据文件已损坏，拒绝覆盖原文件，请备份后删除或重新登录 ({})", e))?;
     let cookie_str = val.get("cookie").and_then(|v| v.as_str()).unwrap_or("");
     let mut jar = CookieJar::parse(cookie_str);
     let json_pkey = val.get("pkey").and_then(|v| v.as_str()).unwrap_or("");
     if jar.get("user_pkey").map(|s| s.is_empty()).unwrap_or(true) && !json_pkey.is_empty() {
         jar.set("user_pkey", json_pkey);
     }
-    jar
+    Ok(jar)
 }
 
-pub fn save_store(home: &Path, jar: &CookieJar, meta: Option<&serde_json::Value>) -> Result<(), String> {
-    let dir = home.join("bin");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("创建凭据目录失败: {}", e))?;
-    let pkey = jar.get("pkey").unwrap_or_else(|| jar.get("user_pkey").unwrap_or(""));
-    let heybox_id = jar.get("heybox_id").unwrap_or("");
-    let ua = meta
-        .and_then(|m| m.get("ua"))
-        .and_then(|v| v.as_str())
-        .unwrap_or(crate::client::USER_AGENT);
+pub fn load_store(home: &Path) -> CookieJar {
+    try_load_store(home).unwrap_or_default()
+}
+
+/// Atomically write a private (0600 on Unix) file via tmp + rename, cleaning up
+/// the tmp file on failure. Shared by cookie store and pending-login persistence.
+pub fn atomic_write_private(path: &Path, text: &str, err_prefix: &str) -> Result<(), String> {
     static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let path = cookie_store_path(home);
-    let cookie_hdr = jar.to_header();
-    if let Ok(existing) = std::fs::read_to_string(&path) {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&existing) {
-            let same = val.get("cookie").and_then(|v| v.as_str()) == Some(cookie_hdr.as_str())
-                && val.get("pkey").and_then(|v| v.as_str()).unwrap_or("") == pkey
-                && val.get("heybox_id").and_then(|v| v.as_str()).unwrap_or("") == heybox_id
-                && val.get("ua").and_then(|v| v.as_str()).unwrap_or(ua) == ua;
-            if same {
-                return Ok(());
-            }
-        }
-    }
-    let saved_at = chrono::Utc::now().timestamp();
-    let out = serde_json::json!({
-        "cookie": cookie_hdr,
-        "pkey": pkey,
-        "heybox_id": heybox_id,
-        "ua": ua,
-        "saved_at": saved_at,
-    });
-    let tmp_name = format!("cookies.json.tmp-{}-{}", std::process::id(), NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let tmp_name = format!(
+        "{}.tmp-{}-{}",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("xhh"),
+        std::process::id(),
+        NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
     let tmp = path.with_file_name(tmp_name);
-    let text = serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?;
     if let Err(e) = std::fs::write(&tmp, text) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("写入凭据临时文件失败: {}", e));
+        return Err(format!("{}: 写入临时文件失败: {}", err_prefix, e));
     }
     #[cfg(unix)]
     {
@@ -192,7 +174,7 @@ pub fn save_store(home: &Path, jar: &CookieJar, meta: Option<&serde_json::Value>
     }
     let mut last_err = None;
     for attempt in 0..20 {
-        match std::fs::rename(&tmp, &path) {
+        match std::fs::rename(&tmp, path) {
             Ok(()) => { last_err = None; break; }
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && attempt < 19 => {
                 last_err = Some(e);
@@ -203,9 +185,59 @@ pub fn save_store(home: &Path, jar: &CookieJar, meta: Option<&serde_json::Value>
     }
     if let Some(e) = last_err {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("替换凭据文件失败: {}", e));
+        return Err(format!("{}: 替换文件失败: {}", err_prefix, e));
     }
     Ok(())
+}
+
+pub fn save_store(home: &Path, jar: &CookieJar, meta: Option<&serde_json::Value>) -> Result<(), String> {
+    let dir = home.join("bin");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建凭据目录失败: {}", e))?;
+    let path = cookie_store_path(home);
+    let existing_val = match std::fs::read_to_string(&path) {
+        Ok(existing) => match serde_json::from_str::<serde_json::Value>(&existing) {
+            Ok(v) => Some(v),
+            Err(_) => return Err("凭据文件已损坏，拒绝覆盖原文件，请备份后删除或重新登录".to_string()),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("读取凭据文件失败: {}", e)),
+    };
+    let pkey = jar
+        .get("user_pkey")
+        .filter(|s| !s.is_empty())
+        .or_else(|| jar.get("pkey"))
+        .unwrap_or("");
+    let heybox_id = jar.get("heybox_id").unwrap_or("");
+    let existing_ua = existing_val
+        .as_ref()
+        .and_then(|v| v.get("ua"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    let ua = meta
+        .and_then(|m| m.get("ua"))
+        .and_then(|v| v.as_str())
+        .or(existing_ua)
+        .unwrap_or(crate::client::USER_AGENT);
+    let cookie_hdr = jar.to_header();
+    if let Some(val) = &existing_val {
+        let same = val.get("cookie").and_then(|v| v.as_str()) == Some(cookie_hdr.as_str())
+            && val.get("pkey").and_then(|v| v.as_str()).unwrap_or("") == pkey
+            && val.get("heybox_id").and_then(|v| v.as_str()).unwrap_or("") == heybox_id
+            && val.get("ua").and_then(|v| v.as_str()).unwrap_or(ua) == ua;
+        if same {
+            return Ok(());
+        }
+    }
+    let saved_at = chrono::Utc::now().timestamp();
+    let out = serde_json::json!({
+        "cookie": cookie_hdr,
+        "pkey": pkey,
+        "heybox_id": heybox_id,
+        "ua": ua,
+        "saved_at": saved_at,
+    });
+    let text = serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?;
+    atomic_write_private(&path, &text, "保存凭据失败")
 }
 
 pub fn clear_login(jar: &mut CookieJar, all: bool) {

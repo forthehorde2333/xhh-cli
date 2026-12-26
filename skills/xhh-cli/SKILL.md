@@ -40,9 +40,9 @@ xhh-cli game-detail 1245620 --json
 # Markdown 纯本地预览（零网络）与发帖 dry-run（绝不先加 --yes）
 xhh-cli md-render --file article.md
 xhh-cli post --title "体验总结" --md-file article.md
-# MCP 接入（默认只读 8 工具；写工具在 MCP 内也只预览不实发）
-# 在 MCP 配置中 command 填 xhh-cli，args 填 ["mcp"]（或 ["mcp","--allow-write"]）
-# 当用户说「接入 Claude / Cursor / 配置 MCP」时，建议添加以上 MCP 配置；MCP 内写工具只返回 dry-run 预览，实发必须回到终端用 CLI 加 --yes
+# MCP 接入（仅只读 8 工具；--allow-write 兼容保留但不提供写工具）
+# 在 MCP 配置中 command 填 xhh-cli，args 填 ["mcp"]（兼容保留 ["mcp","--allow-write"]）
+# 当用户说「接入 Claude / Cursor / 配置 MCP」时，建议添加以上 MCP 配置；MCP 仅用于只读查询，需要评论/点赞/发帖时先回到终端用 xhh-cli 不加 --yes 预览确认，再加 --yes 实发
 
 # 自检 / 检查
 xhh-cli --selftest
@@ -101,7 +101,7 @@ xhh-cli check
 - 匿名可用；帖子完整正文可用 `xhh-cli read <link_id>` 获取。
 - `/bbs/web/link/detail` 返回「请使用 APP 查看」，只能取搜索结果里的标题/摘要/作者/图片。
 - 视频帖会返回视频地址、封面与尺寸信息（`video` 字段），但不解析视频画面/语音内容。
-- 退出码速查：`0` 成功或预览、`1` 网络/业务/未登录错误、`2` 参数错误、`4` 搜索无结果或扫码超时/取消、`5` 触发验证码风控（`show_captcha`）、`6` 频率限制（HTTP 429）或触发写冷却保护。
+- 退出码速查：`0` 成功或预览、`1` 网络/业务/未登录错误、`2` 参数错误（含本地图片预检失败：扩展名/魔数/空文件/超过 20MB）、`4` 搜索无结果或扫码超时/取消、`5` 触发验证码风控（`show_captcha`）、`6` 频率限制（HTTP 429）或触发写冷却保护。`read --with-comments` 遇 5/6 会保留正文落盘 `post.json` 并以 `partial:true` 结束。
 - `--type user` 返回用户列表（`users[]`：userid / username / avatar / follower_count）。
 - `search` 的 `--sort-filter` / `--time-range` 默认空串（接口默认排序/不限时间）；`comments` 的 `--sort` 为 `hot|new`。
 

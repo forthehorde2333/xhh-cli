@@ -247,7 +247,18 @@ async fn run_login_qr(home: &std::path::Path, timeout_override: u64, json: bool)
             Ok(auth::QrPoll::Ok { pkey, profile }) => {
                 let hb_init = profile.get("heybox_id").map(|v| match v { serde_json::Value::String(s) => s.clone(), o => o.to_string() }).unwrap_or_default();
                 let base = auth::build_login_cookie_base(&xhh_cli::cookie::CookieJar::default(), &pkey, &hb_init);
-                let (jar, info) = auth::finalize_login_session(&client, home, &base, &profile).await;
+                let (jar, info) = match auth::finalize_login_session(&client, home, &base, &profile).await {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let msg = xhh_cli::cookie::redact_secrets(&e.to_string());
+                        if json {
+                            println!("{}", serde_json::json!({"ok": false, "msg": msg, "exit_code": e.exit_code()}));
+                        } else {
+                            eprintln!("登录状态保存失败: {}", msg);
+                        }
+                        return ExitCode::from(e.exit_code() as u8);
+                    }
+                };
                 auth::clear_pending(home);
                 if jar.has_user_pkey() {
                     let nick = info.get("nickname").or_else(|| info.get("profile").and_then(|p| p.get("nickname"))).and_then(|n| n.as_str()).unwrap_or("未知");
@@ -584,11 +595,7 @@ fn main() -> ExitCode {
                     return write_json_err(&format!("--with-comments 仅支持 --type link（帖子搜索），当前类型为 {}", search_type), 2, json, "");
                 }
                 match api::search(&client, &q, &search_type, limit, offset, &sort_filter, &time_range).await {
-                    Err(e) => {
-                        if json { println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()})); }
-                        eprintln!("接口/网络错误: {}", e);
-                        ExitCode::from(e.exit_code() as u8)
-                    }
+                    Err(e) => client_err_exit(e, json),
                     Ok(mut r) => {
                         let code = xhh_cli::cli::search_exit_code(r.total);
                         if code != 0 {
@@ -652,91 +659,100 @@ fn main() -> ExitCode {
                     Err(e) => return write_json_err(&e, 2, json, ""),
                 };
                 let client = Client::with_local_cookie_header(&home_path());
-                match xhh_cli::api::fetch_link_tree_value(&client, &lid, 20).await {
-                    Ok(res) => {
-                        let link = res.get("link").cloned().unwrap_or(serde_json::Value::Null);
-                        if link.is_null() || (link.as_object().map(|o| o.is_empty()).unwrap_or(false)) {
-                            return write_json_err("帖子不存在或已被删除", 1, json, "");
+                let tree_params: Vec<(String, String)> = vec![
+                    ("link_id".to_string(), lid.clone()),
+                    ("page".to_string(), "1".to_string()),
+                    ("index".to_string(), "1".to_string()),
+                    ("limit".to_string(), "20".to_string()),
+                    ("is_first".to_string(), "1".to_string()),
+                    ("sort_filter".to_string(), String::new()),
+                ];
+                let raw_env = match client.request_raw("GET", xhh_cli::api::COMMENTS_ENDPOINT, &tree_params, None).await {
+                    Ok((v, _)) => v,
+                    Err(e) => return client_err_exit(e, json),
+                };
+                let res = match xhh_cli::client::envelope_result(raw_env.clone()) {
+                    Ok(v) => v,
+                    Err(e) => return client_err_exit(e, json),
+                };
+                let link = res.get("link").cloned().unwrap_or(serde_json::Value::Null);
+                if link.is_null() || (link.as_object().map(|o| o.is_empty()).unwrap_or(false)) {
+                    return write_json_err("帖子不存在或已被删除", 1, json, "");
+                }
+                let pc = xhh_cli::post_content::parse_post_content(&link, &lid);
+                let mut out_json = serde_json::to_value(&pc).unwrap_or_default();
+                out_json["ok"] = serde_json::json!(true);
+                out_json["comments"] = serde_json::Value::Null;
+
+                let mut exit_code: u32 = 0;
+                if with_comments {
+                    let want = comment_top.clamp(1, 20) as usize;
+                    let tree_has_comments_array = raw_env.get("result").and_then(|r| r.get("comments")).map(|v| v.is_array()).unwrap_or(false);
+                    let from_tree = xhh_cli::output::parse_comments_value(&raw_env);
+                    let cr_opt: Result<xhh_cli::output::CommentsResult, xhh_cli::client::ClientError> = match from_tree {
+                        Ok(cr) if tree_has_comments_array && (!cr.comments.is_empty() || cr.total_floor_num == 0) => Ok(cr),
+                        _ => api::comments(&client, &lid, 1, comment_top.clamp(1, 20), "hot").await,
+                    };
+                    match cr_opt {
+                        Ok(mut cr) => {
+                            cr.comments.truncate(want);
+                            out_json["comments"] = serde_json::to_value(&cr.comments).unwrap_or(serde_json::Value::Array(vec![]));
+                            out_json["comments_total_floor_num"] = serde_json::json!(cr.total_floor_num);
                         }
-                        let pc = xhh_cli::post_content::parse_post_content(&link, &lid);
-                        let mut comments_val = serde_json::Value::Null;
-                        if with_comments {
-                            // 首次 link/tree 响应自带第一页评论，优先直接复用避免二次请求（读上限 20 条，--comment-top 可调小）
-                            let want = comment_top.clamp(1, 20) as usize;
-                            let from_tree = res.get("comments").or_else(|| res.get("comment")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
-                            if !from_tree.is_empty() {
-                                let arr: Vec<serde_json::Value> = from_tree.into_iter().take(want).map(|c| {
-                                    serde_json::json!({
-                                        "comment_id": c.get("commentid").or_else(|| c.get("comment_id")).cloned().unwrap_or(serde_json::Value::Null),
-                                        "content": c.get("text").or_else(|| c.get("content")).cloned().unwrap_or(serde_json::Value::Null),
-                                        "author": c.get("user").and_then(|u| u.get("username")).or_else(|| c.get("username")).cloned().unwrap_or(serde_json::Value::Null),
-                                        "like_num": c.get("like_num").cloned().unwrap_or(serde_json::Value::Null),
-                                    })
-                                }).collect();
-                                comments_val = serde_json::Value::Array(arr);
-                            } else {
-                                match api::comments(&client, &lid, 1, 20, "hot").await {
-                                    Ok(cr) => {
-                                        let top: Vec<_> = cr.comments.into_iter().take(want).collect();
-                                        comments_val = serde_json::to_value(&top).unwrap_or(serde_json::Value::Array(vec![]));
-                                    }
-                                    Err(e) => {
-                                        let code = e.exit_code();
-                                        if code == 5 || code == 6 { return client_err_exit(e, json); }
-                                        eprintln!("拉取评论失败: {}", e);
-                                    }
-                                }
-                            }
-                        }
-                        // 落盘到 read-<lid>-<毫秒时间戳>/post.json
-                        let ts = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
-                        let dir = match store::unique_dir(&store::xhh_output_dir(), &format!("read-{}-{}", lid, ts)) {
-                            Ok(d) => d,
-                            Err(e) => { eprintln!("落盘失败: {}", e); return ExitCode::from(1); }
-                        };
-                        let save_res: Result<(), std::io::Error> = {
-                            let mut val = serde_json::to_value(&pc).unwrap_or_default();
-                            val["comments"] = comments_val.clone();
-                            std::fs::write(dir.join("post.json"), serde_json::to_string_pretty(&val).unwrap_or_default())
-                        };
-                        match save_res {
-                            Err(e) => { eprintln!("落盘失败: {}", e); ExitCode::from(1) }
-                            Ok(()) => {
-                                if json {
-                                    let mut v = serde_json::to_value(&pc).unwrap_or_default();
-                                    v["ok"] = serde_json::json!(true);
-                                    v["dir"] = serde_json::json!(dir.display().to_string());
-                                    if with_comments { v["comments"] = comments_val; }
-                                    println!("{}", v);
-                                } else {
-                                    println!("[dir] {}", dir.display());
-                                    println!("标题: {}", pc.title);
-                                    println!("作者: {} | link_id: {} | 类型: {} | 阅读 {} · 评 {} · 赞 {} | 发布时间: {}", pc.author, pc.link_id, pc.kind, pc.view_num, pc.comment_num, pc.like_num, pc.create_at);
-                                    if !pc.text.is_empty() { println!("正文:\n{}", pc.text); }
-                                    for im in &pc.images { println!("图片: {}", im.url); }
-                                    if let Some(v) = &pc.video { println!("视频: {}", v); }
-                                    if let Some(arr) = comments_val.as_array() {
-                                        println!("热门评论（前 {} 条）:", arr.len());
-                                        for (i, c) in arr.iter().enumerate() {
-                                            println!("  {}. {}: {}", i + 1, c.get("author").and_then(|x| x.as_str()).unwrap_or(""), c.get("content").and_then(|x| x.as_str()).unwrap_or(""));
-                                        }
-                                    }
-                                }
-                                ExitCode::SUCCESS
+                        Err(e) => {
+                            let code = e.exit_code();
+                            out_json["comments_error"] = serde_json::json!(e.to_string());
+                            if code == 5 || code == 6 {
+                                out_json["partial"] = serde_json::json!(true);
+                                out_json["exit_code"] = serde_json::json!(code);
+                                exit_code = code;
                             }
                         }
                     }
-                    Err(e) => client_err_exit(e, json),
                 }
+
+                // 落盘到 read-<lid>-<毫秒时间戳>/post.json
+                let ts = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+                let dir = match store::unique_dir(&store::xhh_output_dir(), &format!("read-{}-{}", lid, ts)) {
+                    Ok(d) => d,
+                    Err(e) => { eprintln!("落盘失败: {}", e); return ExitCode::from(1); }
+                };
+                out_json["dir"] = serde_json::json!(dir.display().to_string());
+                if let Err(e) = std::fs::write(dir.join("post.json"), serde_json::to_string_pretty(&out_json).unwrap_or_default()) {
+                    eprintln!("落盘失败: {}", e);
+                    return ExitCode::from(1);
+                }
+
+                if json {
+                    println!("{}", out_json);
+                } else {
+                    println!("[dir] {}", dir.display());
+                    println!("标题: {}", pc.title);
+                    println!("作者: {} (userid: {}) | link_id: {} | 类型: {} | 图片 {} 张 | 阅读 {} · 评 {} · 赞 {} | 发布时间: {}", pc.author, pc.userid, pc.link_id, pc.kind, pc.images.len(), pc.view_num, pc.comment_num, pc.like_num, pc.create_at);
+                    if !pc.share_url.is_empty() { println!("链接: {}", pc.share_url); }
+                    if !pc.text.is_empty() { println!("正文:\n{}", pc.text); }
+                    for im in &pc.images { println!("图片: {}", im.url); }
+                    if let Some(v) = &pc.video { println!("视频: {}", v); }
+                    if let Some(err) = out_json.get("comments_error").and_then(|v| v.as_str()) {
+                        println!("评论拉取失败（正文已保留）: {}", err);
+                        if exit_code == 6 {
+                            eprintln!("提示：写操作冷却中或触发频率限制，请等待后重试（本工具不会自动重发）");
+                        } else if exit_code == 5 {
+                            eprintln!("提示：触发验证码风控，请稍后手动重试（本工具不会自动重发）");
+                        }
+                    } else if let Some(arr) = out_json.get("comments").and_then(|v| v.as_array()) {
+                        println!("热门评论（前 {} 条）:", arr.len());
+                        for (i, c) in arr.iter().enumerate() {
+                            println!("  {}. {}: {}", i + 1, c.get("author").and_then(|x| x.as_str()).unwrap_or(""), c.get("content").and_then(|x| x.as_str()).unwrap_or(""));
+                        }
+                    }
+                }
+                ExitCode::from(exit_code as u8)
             }
             Command::Comments { link_id, page, limit, sort, json } => {
                 let client = Client::with_local_cookie_header(&home_path());
                 match api::comments(&client, &link_id, page, limit, &sort).await {
-                    Err(e) => {
-                        if json { println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()})); }
-                        eprintln!("接口/网络错误: {}", e);
-                        ExitCode::from(e.exit_code() as u8)
-                    }
+                    Err(e) => client_err_exit(e, json),
                     Ok(r) => {
                         let dir = store::save_comments(&r);
                         match dir {
@@ -755,6 +771,41 @@ fn main() -> ExitCode {
             }
         }
     })
+}
+
+fn upload_err_exit(e: xhh_cli::write_api::UploadError, json: bool, prefix: &str) -> ExitCode {
+    let code = e.exit_code();
+    if !json && code == 6 {
+        eprintln!("提示：写操作冷却中或触发频率限制，请等待后重试（本工具不会自动重发）");
+    } else if !json && code == 5 {
+        eprintln!("提示：触发验证码风控，请稍后手动重试（本工具不会自动重发）");
+    }
+    write_json_err(&format!("{}{}", prefix, e), code, json, "")
+}
+
+/// 多图上传/外链转存的统一间隔：第 2 张起非回环 sleep 800ms。
+async fn pace_upload_interval(idx: usize, is_loopback: bool) {
+    if idx > 0 && !is_loopback {
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    }
+}
+
+async fn upload_preloaded_images(
+    client: &xhh_cli::client::Client,
+    items: &[(std::path::PathBuf, Vec<u8>, String, u32, u32)],
+    cos_override: Option<&str>,
+    is_loopback: bool,
+) -> Result<Vec<String>, xhh_cli::write_api::UploadError> {
+    use xhh_cli::write_api as w;
+    let mut urls = Vec::with_capacity(items.len());
+    for (idx, (p, bytes, mime, width, height)) in items.iter().enumerate() {
+        pace_upload_interval(idx, is_loopback).await;
+        match w::upload_one_with_data(client, p, bytes, mime, *width, *height, cos_override).await {
+            Ok(u) => urls.push(u),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(urls)
 }
 
 async fn run_upload_cmd(cmd: &Command) -> ExitCode {
@@ -781,24 +832,12 @@ async fn run_upload_cmd(cmd: &Command) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let (_, client) = match load_login_client(&home, json) { Ok(v) => v, Err(c) => return c };
-    let mut urls = Vec::new();
-    for (idx, (p, b, mime, w, h)) in preloaded.iter().enumerate() {
-        if idx > 0 {
-            let base = std::env::var("XHH_API_BASE_URL").unwrap_or_default();
-            let cos_base = std::env::var("XHH_COS_BASE_URL_OVERRIDE").unwrap_or(base.clone());
-            if !xhh_cli::throttle::is_loopback_url(&cos_base) {
-                tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-            }
-        }
-        match w::upload_one_with_data(&client, p, b, mime, *w, *h, std::env::var("XHH_COS_BASE_URL_OVERRIDE").ok().as_deref()).await {
-            Ok(u) => urls.push(u),
-            Err(e) => {
-                let is_cap = e.is_captcha();
-                let code = if is_cap { 5 } else { 1 };
-                return write_json_err(&e.to_string(), code, json, "上传失败: ");
-            }
-        }
-    }
+    let is_loopback = xhh_cli::throttle::is_loopback_url(&client.base_url);
+    let cos_ov = std::env::var("XHH_COS_BASE_URL_OVERRIDE").ok();
+    let urls = match upload_preloaded_images(&client, &preloaded, cos_ov.as_deref(), is_loopback).await {
+        Ok(u) => u,
+        Err(e) => return upload_err_exit(e, json, "上传失败: "),
+    };
     if json { println!("{}", serde_json::json!({"ok":true,"action":"upload","count":urls.len(),"urls":urls})); }
     else { for u in &urls { println!("{}", u); } }
     ExitCode::SUCCESS
@@ -827,17 +866,13 @@ fn run_md_render_cmd(file: std::path::PathBuf, json: bool) -> ExitCode {
     };
     if let Err(e) = md_post::validate_markdown_image_urls(&content) { return write_json_err(&e, 2, json, ""); }
     let r = md_post::render_markdown(&content, &base_dir);
-    // dry-render 校验所有本地图存在与格式
-    for im in &r.local_images {
-        if let Err(e) = md_post::validate_local_image_for_md(&im.path) {
-            return write_json_err(&e, 2, json, "");
-        }
+    if !r.local_image_errors.is_empty() {
+        return write_json_err(&r.local_image_errors.join("；"), 2, json, "");
     }
-    let mut html_preview = r.html.clone();
-    for im in &r.local_images {
-        let ph = format!("{}{}__", md_post::LOCAL_IMG_PLACEHOLDER_PREFIX, im.index);
-        html_preview = html_preview.replace(&ph, &format!("preview://local/{}", im.index));
-    }
+    let preview_map: Vec<(String, String)> = r.local_images.iter().map(|im| {
+        (format!("{}{}__", md_post::LOCAL_IMG_PLACEHOLDER_PREFIX, im.index), format!("preview://local/{}", im.index))
+    }).collect();
+    let html_preview = md_post::replace_img_attr_values(&r.html, &preview_map);
     if json {
         println!("{}", serde_json::json!({
             "ok": true, "html": html_preview, "plain_text": r.plain_text,
@@ -909,21 +944,13 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
             if let Err(e) = w::check_post_limits(&limits, title, text, preloaded.len()) {
                 return write_json_err(&e, 1, json, "限额校验未通过: ");
             }
-            let mut uploaded: Vec<(String, u32, u32)> = Vec::new();
-            for (idx, (p, b, mime, w, h)) in preloaded.iter().enumerate() {
-                if idx > 0 {
-                    let base = std::env::var("XHH_API_BASE_URL").unwrap_or_default();
-                    let cos_base = std::env::var("XHH_COS_BASE_URL_OVERRIDE").unwrap_or(base.clone());
-                    if !xhh_cli::throttle::is_loopback_url(&cos_base) { tokio::time::sleep(std::time::Duration::from_millis(800)).await; }
-                }
-                match w::upload_one_with_data(&client, p, b, mime, *w, *h, std::env::var("XHH_COS_BASE_URL_OVERRIDE").ok().as_deref()).await {
-                    Ok(u) => uploaded.push((u, *w, *h)),
-                    Err(e) => {
-                        let code = e.exit_code();
-                        return write_json_err(&e.to_string(), code, json, "上传图片失败: ");
-                    }
-                }
-            }
+            let is_loopback = xhh_cli::throttle::is_loopback_url(&client.base_url);
+            let cos_ov = std::env::var("XHH_COS_BASE_URL_OVERRIDE").ok();
+            let urls = match upload_preloaded_images(&client, &preloaded, cos_ov.as_deref(), is_loopback).await {
+                Ok(u) => u,
+                Err(e) => return upload_err_exit(e, json, "上传图片失败: "),
+            };
+            let uploaded: Vec<(String, u32, u32)> = urls.into_iter().zip(preloaded.iter().map(|(_, _, _, w, h)| (*w, *h))).map(|(u, (w, h))| (u, w, h)).collect();
             let form = match w::post_form_payload(title, text, topics, &uploaded) {
                 Ok(f) => f, Err(e) => return write_json_err(&e, 2, json, ""),
             };
@@ -956,10 +983,8 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
     }
     if let Err(e) = md_post::validate_markdown_image_urls(&md_content) { return write_json_err(&e, 2, json, ""); }
     let rendered = md_post::render_markdown(&md_content, &base_dir);
-    for im in &rendered.local_images {
-        if let Err(e) = md_post::validate_local_image_for_md(&im.path) {
-            return write_json_err(&e, 2, json, "");
-        }
+    if !rendered.local_image_errors.is_empty() {
+        return write_json_err(&rendered.local_image_errors.join("；"), 2, json, "");
     }
     // 额外 --img 预检
     let mut extra_preloaded: Vec<(std::path::PathBuf, Vec<u8>, String, u32, u32)> = Vec::new();
@@ -969,8 +994,7 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
             Err(e) => return write_json_err(&format!("第 {} 张 --img 图片（{}）读取失败：{}", idx + 1, p.display(), e), 2, json, ""),
         }
     }
-    let plain_for_limits = if rendered.plain_text.trim().is_empty() { title.trim() } else { rendered.plain_text.as_str() };
-    if !yes {
+        if !yes {
         let preview_local: Vec<(std::path::PathBuf, String)> = rendered.local_images.iter().enumerate().map(|(i, im)| (im.path.clone(), format!("preview://local/{}", i))).collect();
         let form = md_post::build_markdown_post_form(title, &rendered, &preview_local, &[], &[], topics).unwrap_or_default();
         let form_obj: serde_json::Map<String, serde_json::Value> = form.into_iter().map(|(k, v)| (k, serde_json::Value::String(v))).collect();
@@ -993,55 +1017,46 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
         let (_, client) = match load_login_client(&home, json) { Ok(v) => v, Err(c) => return c };
         let limits = match w::get_post_limits(&client).await { Ok(l) => l, Err(e) => return client_err_exit(e, json) };
         let total_imgs = rendered.local_images.len() + extra_preloaded.len();
-        if let Err(e) = w::check_post_limits(&limits, title, plain_for_limits, total_imgs) {
+        let precheck_form = md_post::build_markdown_post_form(title, &rendered, &[], &[], &[], topics).unwrap_or_default();
+        let precheck_words: usize = precheck_form.iter().find(|(k, _)| k == "words_count").and_then(|(_, v)| v.parse::<usize>().ok()).unwrap_or(0);
+        if let Err(e) = w::check_post_limits_with_count(&limits, title, precheck_words, total_imgs) {
             return write_json_err(&e, 1, json, "限额校验未通过: ");
         }
         // 上传正文内嵌本地图
         let mut uploaded_local: Vec<(std::path::PathBuf, String)> = Vec::new();
-        let mut upload_count = 0usize;
+        let is_loopback = xhh_cli::throttle::is_loopback_url(&client.base_url);
         let cos_ov = std::env::var("XHH_COS_BASE_URL_OVERRIDE").ok();
+        let mut preloaded_local: Vec<(std::path::PathBuf, Vec<u8>, String, u32, u32)> = Vec::new();
         for im in &rendered.local_images {
-            if upload_count > 0 {
-                let base = std::env::var("XHH_API_BASE_URL").unwrap_or_default();
-                let cb = cos_ov.clone().unwrap_or(base);
-                if !xhh_cli::throttle::is_loopback_url(&cb) { tokio::time::sleep(std::time::Duration::from_millis(800)).await; }
+            match &im.bytes {
+                Some(b) => preloaded_local.push((im.path.clone(), b.clone(), im.mime.clone(), im.width, im.height)),
+                None => match w::read_local_image(&im.path) {
+                    Ok((b, mime, iw, ih)) => preloaded_local.push((im.path.clone(), b, mime.to_string(), iw, ih)),
+                    Err(e) => return write_json_err(&e, 2, json, ""),
+                },
             }
-            upload_count += 1;
-            match w::upload_one(&client, &im.path, cos_ov.as_deref()).await {
-                Ok(u) => uploaded_local.push((im.path.clone(), u)),
-                Err(e) => {
-                    let code = e.exit_code();
-                    return write_json_err(&e.to_string(), code, json, "上传正文图片失败: ");
-                }
-            }
+        }
+        let local_urls = match upload_preloaded_images(&client, &preloaded_local, cos_ov.as_deref(), is_loopback).await {
+            Ok(u) => u,
+            Err(e) => return upload_err_exit(e, json, "上传正文图片失败: "),
+        };
+        for ((pth, _, _, _, _), u) in preloaded_local.iter().zip(local_urls) {
+            uploaded_local.push((pth.clone(), u));
         }
         // 上传额外 --img
-        let mut extra_uploaded: Vec<(String, u32, u32)> = Vec::new();
-        for (p, b, mime, iw, ih) in &extra_preloaded {
-            if upload_count > 0 {
-                let base = std::env::var("XHH_API_BASE_URL").unwrap_or_default();
-                let cb = cos_ov.clone().unwrap_or(base);
-                if !xhh_cli::throttle::is_loopback_url(&cb) { tokio::time::sleep(std::time::Duration::from_millis(800)).await; }
-            }
-            upload_count += 1;
-            match w::upload_one_with_data(&client, p, b, mime, *iw, *ih, cos_ov.as_deref()).await {
-                Ok(u) => extra_uploaded.push((u, *iw, *ih)),
-                Err(e) => {
-                    let code = e.exit_code();
-                    return write_json_err(&e.to_string(), code, json, "上传 --img 图片失败: ");
-                }
-            }
-        }
+        let extra_urls = match upload_preloaded_images(&client, &extra_preloaded, cos_ov.as_deref(), is_loopback).await {
+            Ok(u) => u,
+            Err(e) => return upload_err_exit(e, json, "上传 --img 图片失败: "),
+        };
+        let extra_uploaded: Vec<(String, u32, u32)> = extra_urls.into_iter().zip(extra_preloaded.iter().map(|(_, _, _, iw, ih)| (*iw, *ih))).map(|(u, (iw, ih))| (u, iw, ih)).collect();
         // 外链转存
         let mut external_map: Vec<(String, String)> = Vec::new();
         if rehost_external {
-            for url in &rendered.external_images {
+            for (i, url) in rendered.external_images.iter().enumerate() {
+                pace_upload_interval(i, is_loopback).await;
                 match w::rehost_external_image(&client, url).await {
                     Ok(new_url) => external_map.push((url.clone(), new_url)),
-                    Err(e) => {
-                        let code = e.exit_code();
-                        return write_json_err(&e.to_string(), code, json, "外链图片转存失败（未发帖）: ");
-                    }
+                    Err(e) => return upload_err_exit(e, json, "外链图片转存失败（未发帖）: "),
                 }
             }
         }

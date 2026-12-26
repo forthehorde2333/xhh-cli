@@ -1,18 +1,15 @@
 mod common;
 use common::spawn_mock;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use xhh_cli::games::{parse_game_detail, parse_game_list, parse_game_reviews};
 
-fn tmp_home(tag: &str, with_login: bool) -> PathBuf {
-    static N: AtomicU64 = AtomicU64::new(0);
-    let p = std::env::temp_dir().join(format!("xhh-games-{}-{}-{}", tag, std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-    let _ = std::fs::remove_dir_all(&p);
-    std::fs::create_dir_all(p.join("bin")).unwrap();
+fn tmp_home(tag: &str, with_login: bool) -> common::TempHome {
+    let th = common::TempHome::new(&format!("games-{}", tag));
+    std::fs::create_dir_all(th.path.join("bin")).unwrap();
     if with_login {
-        std::fs::write(p.join("bin/cookies.json"), serde_json::json!({"cookie":"user_pkey=PK_G","pkey":"PK_G","heybox_id":"12345"}).to_string()).unwrap();
+        std::fs::write(th.path.join("bin/cookies.json"), serde_json::json!({"cookie":"user_pkey=PK_G; heybox_id=123","pkey":"PK_G"}).to_string()).unwrap();
     }
-    p
+    th
 }
 
 fn run_cli(home: &PathBuf, base: &str, args: &[&str]) -> (i32, String, String) {

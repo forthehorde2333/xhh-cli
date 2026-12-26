@@ -4,18 +4,31 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 
-fn tmp_home(tag: &str) -> PathBuf {
-    static N: AtomicU64 = AtomicU64::new(0);
-    let p = std::env::temp_dir().join(format!("xhh-mcp-{}-{}-{}", tag, std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-    let _ = std::fs::remove_dir_all(&p);
-    std::fs::create_dir_all(p.join("bin")).unwrap();
-    std::fs::write(p.join("bin/cookies.json"), r#"{"cookie":"user_pkey=PK_MCP_SECRET","pkey":"PK_MCP_SECRET"}"#).unwrap();
-    p
+fn tmp_home(tag: &str) -> common::TempHome {
+    let th = common::TempHome::new(&format!("mcp-{}", tag));
+    std::fs::create_dir_all(th.path.join("bin")).unwrap();
+    std::fs::write(th.path.join("bin/cookies.json"), r#"{"cookie":"user_pkey=PK_MCP_SECRET","pkey":"PK_MCP_SECRET"}"#).unwrap();
+    th
 }
 
-fn spawn_mcp(home: &PathBuf, base_url: &str, extra_args: &[&str]) -> (std::process::Child, std::process::ChildStdin, BufReader<std::process::ChildStdout>) {
+pub struct ChildGuard(std::process::Child);
+
+impl std::ops::Deref for ChildGuard {
+    type Target = std::process::Child;
+    fn deref(&self) -> &std::process::Child { &self.0 }
+}
+impl std::ops::DerefMut for ChildGuard {
+    fn deref_mut(&mut self) -> &mut std::process::Child { &mut self.0 }
+}
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn spawn_mcp(home: &PathBuf, base_url: &str, extra_args: &[&str]) -> (ChildGuard, std::process::ChildStdin, BufReader<std::process::ChildStdout>) {
     let mut args = vec!["mcp"];
     args.extend_from_slice(extra_args);
     let mut child = Command::new(env!("CARGO_BIN_EXE_xhh-cli"))
@@ -23,7 +36,7 @@ fn spawn_mcp(home: &PathBuf, base_url: &str, extra_args: &[&str]) -> (std::proce
         .args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let stdin = child.stdin.take().unwrap();
     let stdout = BufReader::new(child.stdout.take().unwrap());
-    (child, stdin, stdout)
+    (ChildGuard(child), stdin, stdout)
 }
 fn send_line(stdin: &mut std::process::ChildStdin, line: &str) {
     stdin.write_all(line.as_bytes()).unwrap(); stdin.write_all(b"\n").unwrap(); stdin.flush().unwrap();
@@ -62,26 +75,22 @@ fn mcp_handshake_notifications_errors_and_whitelist() {
 }
 
 #[test]
-fn mcp_allow_write_tools_have_no_yes_and_never_post() {
+fn mcp_allow_write_is_noop_compat_and_exposes_only_8_readonly_tools() {
     let srv = spawn_mock(|_, _| (200, vec![], r#"{"status":"ok","result":{}}"#.to_string()));
     let h = tmp_home("write");
     let (mut child, mut stdin, mut out) = spawn_mcp(&h, &srv.base_url, &["--allow-write"]);
     send_line(&mut stdin, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
     let tl = read_json_line(&mut out);
     let tools = tl["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 16);
-    for t in tools {
-        let name = t["name"].as_str().unwrap();
-        if !xhh_cli::mcp::READ_TOOLS.contains(&name) {
-            assert!(t["inputSchema"]["properties"].get("yes").is_none(), "{} has yes", name);
-        }
+    assert_eq!(tools.len(), 8, "allow-write must not add write tools: {}", tools.len());
+    let names: Vec<String> = tools.iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+    for ro in xhh_cli::mcp::READ_TOOLS {
+        assert!(names.contains(&ro.to_string()), "missing read tool {}", ro);
     }
-    send_line(&mut stdin, r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"like","arguments":{"link_id":"123","yes":true}}}"#);
+    send_line(&mut stdin, r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"like","arguments":{"link_id":"1","yes":true}}}"#);
     let r = read_json_line(&mut out);
-    assert_eq!(r["result"]["isError"], false, "{}", r);
-    let txt = r["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(txt.contains("dry_run"), "{}", txt);
-    assert_eq!(srv.call_count(), 0, "MCP write must never hit network");
+    assert_eq!(r["error"]["code"], -32601, "write tool must be unknown: {}", r);
+    assert_eq!(srv.call_count(), 0, "MCP must never hit network for write tools");
     drop(stdin); child.wait().unwrap();
 }
 
@@ -179,4 +188,65 @@ fn search_with_comments_show_captcha_trips_circuit() {
         assert!(r2["result"]["content"][0]["text"].as_str().unwrap().contains("冷却"), "{}", r2);
         assert_eq!(srv.call_count(), calls_after, "circuit must stop network calls");
     });
+}
+
+#[test]
+fn mcp_protocol_handshake_and_errors() {
+    let h = tmp_home("proto2");
+    let (mut child, mut stdin, mut out) = spawn_mcp(&h, "http://127.0.0.1:9", &[]);
+    send_line(&mut stdin, r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#);
+    let r = read_json_line(&mut out);
+    assert_eq!(r["id"], Value::Null, "id null must be echoed: {}", r);
+    send_line(&mut stdin, "123");
+    let r2 = read_json_line(&mut out);
+    assert_eq!(r2["error"]["code"], -32600, "{}", r2);
+    send_line(&mut stdin, r#"{"jsonrpc":"2.0","id":5}"#);
+    let r3 = read_json_line(&mut out);
+    assert_eq!(r3["error"]["code"], -32600, "{}", r3);
+    send_line(&mut stdin, r#"{"jsonrpc":"2.0","id":0,"method":"ping"}"#);
+    let r4 = read_json_line(&mut out);
+    assert_eq!(r4["id"], 0, "{}", r4);
+    send_line(&mut stdin, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+    send_line(&mut stdin, r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#);
+    let r5 = read_json_line(&mut out);
+    assert_eq!(r5["id"], 9, "notification must not produce a response: {}", r5);
+    drop(stdin); child.wait().unwrap();
+}
+
+#[test]
+fn mcp_local_param_validation_makes_zero_network_requests() {
+    use xhh_cli::client::Client;
+    use xhh_cli::mcp::{McpOptions, McpServer};
+    let srv = spawn_mock(|_, _| (200, vec![], r#"{"status":"ok","result":{}}"#.to_string()));
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let c = Client::with_cookie_and_base_url(None, &srv.base_url);
+        let mut s = McpServer::new(c, McpOptions::default());
+        for (name, args) in [
+            ("search", json!({"q":"x","search_type":"game","with_comments":true})),
+            ("search", json!({"q":"x","search_type":"bogus"})),
+            ("review", json!({"appid":""})),
+            ("game_detail", json!({"appid":"abc"})),
+        ] {
+            let r = s.handle_rpc(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}})).await.unwrap();
+            assert_eq!(r["result"]["isError"], true, "{} {} must fail locally: {}", name, args, r);
+        }
+        assert_eq!(srv.call_count(), 0, "all four must be rejected before network");
+    });
+}
+
+#[test]
+fn mcp_refreshes_client_cookie_from_disk_between_calls() {
+    let srv = spawn_mock(|_, _| (200, vec![], r#"{"status":"ok","result":{"link":{"linkid":7,"title":"T","text":"正文"},"comments":[],"total_floor_num":0,"total_page":1}}"#.to_string()));
+    let h = tmp_home("refresh");
+    // 清空 cookies.json 模拟启动时未登录
+    std::fs::write(h.join("bin/cookies.json"), r#"{"cookie":"x_old=1","pkey":""}"#).unwrap();
+    let (mut child, mut stdin, mut out) = spawn_mcp(&h, &srv.base_url, &[]);
+    std::fs::write(h.join("bin/cookies.json"), r#"{"cookie":"user_pkey=PK_RUNTIME_NEW","pkey":"PK_RUNTIME_NEW"}"#).unwrap();
+    send_line(&mut stdin, r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read","arguments":{"link_id":"7"}}}"#);
+    let r = read_json_line(&mut out);
+    assert_eq!(r["result"]["isError"], false, "{}", r);
+    let reqs = srv.requests.lock().unwrap();
+    assert!(reqs.iter().any(|r| r.header("Cookie").map(|c| c.contains("PK_RUNTIME_NEW")).unwrap_or(false)), "cookie not refreshed from disk: {:?}", reqs.iter().map(|r| r.header("Cookie")).collect::<Vec<_>>());
+    drop(stdin); child.wait().unwrap();
 }
