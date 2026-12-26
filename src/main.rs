@@ -1042,7 +1042,7 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
             Ok(u) => u,
             Err(e) => return upload_err_exit(e, json, "上传正文图片失败: "),
         };
-        for ((pth, _, _, _, _), u) in preloaded_local.iter().zip(local_urls.into_iter()) {
+        for ((pth, _, _, _, _), u) in preloaded_local.iter().zip(local_urls) {
             uploaded_local.push((pth.clone(), u));
         }
         // 上传额外 --img

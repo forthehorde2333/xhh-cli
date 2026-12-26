@@ -160,16 +160,14 @@ pub fn image_dimensions(bytes: &[u8]) -> (u32, u32) {
                 let h = u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3fff;
                 return (w as u32, h as u32);
             }
-            b"VP8L" => {
-                if bytes.len() >= 25 {
-                    let b0 = bytes[21] as u32;
-                    let b1 = bytes[22] as u32;
-                    let b2 = bytes[23] as u32;
-                    let b3 = bytes[24] as u32;
-                    let w = 1 + ((b1 & 0x3F) << 8 | b0);
-                    let h = 1 + (((b3 & 0x0F) << 10) | (b2 << 2) | (b1 >> 6));
-                    return (w, h);
-                }
+            b"VP8L" if bytes.len() >= 25 => {
+                let b0 = bytes[21] as u32;
+                let b1 = bytes[22] as u32;
+                let b2 = bytes[23] as u32;
+                let b3 = bytes[24] as u32;
+                let w = 1 + ((b1 & 0x3F) << 8 | b0);
+                let h = 1 + (((b3 & 0x0F) << 10) | (b2 << 2) | (b1 >> 6));
+                return (w, h);
             }
             _ => {}
         }

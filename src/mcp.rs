@@ -57,7 +57,7 @@ impl McpServer {
     }
 
     pub fn list_tools(&self) -> Value {
-        let mut tools = vec![
+        let tools = vec![
             tool_def("search", "搜索小黑盒帖子/游戏/用户", json!({"q": s_schema(), "search_type": {"type":"string","enum":["link","game","user","general"]}, "limit": u_schema(), "offset": u_schema(), "with_comments": {"type":"boolean"}}), &["q"]),
             tool_def("comments", "读取帖子评论树", json!({"link_id": s_schema(), "page": u_schema(), "limit": u_schema(), "sort": s_schema()}), &["link_id"]),
             tool_def("read", "读取帖子正文与图片/视频", json!({"link_id": s_schema()}), &["link_id"]),
