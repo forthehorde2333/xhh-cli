@@ -137,3 +137,72 @@ fn cli_search_with_comments_anon_limit_error_skip_and_captcha_partial() {
     let pv: serde_json::Value = serde_json::from_str(&o3).unwrap();
     assert_eq!(pv["partial"], true);
 }
+
+fn run_cli_out(home: &PathBuf, out_dir: &PathBuf, base: &str, args: &[&str]) -> (i32, String, String) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_xhh-cli"))
+        .env("XHH_HOME", home).env("XHH_OUTPUT_DIR", out_dir).env("XHH_API_BASE_URL", base)
+        .args(args).output().unwrap();
+    (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+}
+
+#[test]
+fn read_with_comments_reuses_grouped_comments_from_tree_without_second_request() {
+    let srv = spawn_mock(|_, _| (200, vec![], r#"{"status":"ok","result":{"link":{"linkid":123,"title":"T","text":"正文内容"},"total_floor_num":5,"total_page":1,"comments":[{"comment":[{"commentid":9001,"userid":42,"text":"主楼内容","up":5,"user":{"username":"盒友甲"}}]}]}}"#.to_string()));
+    let h = tmp_home("rc_reuse", false);
+    let out = tmp_home("rc_reuse_out", false);
+    let (code, stdout, stderr) = run_cli_out(&h, &out, &srv.base_url, &["read", "123", "--with-comments", "--json"]);
+    assert_eq!(code, 0, "stdout={} stderr={}", stdout, stderr);
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["comments"][0]["author"], "盒友甲", "{}", v);
+    assert_eq!(v["comments"][0]["id"], 9001, "{}", v);
+    assert!(v["comments"][0]["content"].as_str().unwrap().contains("主楼内容"));
+    assert_eq!(srv.call_count(), 1, "should not issue a second comments request");
+    let dir = v["dir"].as_str().unwrap();
+    let disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(std::path::Path::new(dir).join("post.json")).unwrap()).unwrap();
+    assert_eq!(disk["comments"], v["comments"]);
+    let _ = std::fs::remove_dir_all(&h);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn read_with_comments_on_captcha_during_fallback_keeps_post_and_returns_5() {
+    let srv = spawn_mock(|i, _| {
+        if i == 0 {
+            (200, vec![], r#"{"status":"ok","result":{"link":{"linkid":456,"title":"T","text":"正文内容"},"comments":[],"total_floor_num":47}}"#.to_string())
+        } else {
+            (200, vec![], r#"{"status":"show_captcha"}"#.to_string())
+        }
+    });
+    let h = tmp_home("rc_cap", false);
+    let out = tmp_home("rc_cap_out", false);
+    let (code, stdout, stderr) = run_cli_out(&h, &out, &srv.base_url, &["read", "456", "--with-comments", "--json"]);
+    assert_eq!(code, 5, "stdout={} stderr={}", stdout, stderr);
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["partial"], true, "{}", v);
+    assert!(v["text"].as_str().unwrap().contains("正文内容"));
+    let dir = v["dir"].as_str().unwrap();
+    let disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(std::path::Path::new(dir).join("post.json")).unwrap()).unwrap();
+    assert!(disk["text"].as_str().unwrap().contains("正文内容"));
+    let _ = std::fs::remove_dir_all(&h);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn read_without_comments_json_matches_post_json_and_prints_share_url() {
+    let srv = spawn_mock(|_, _| (200, vec![], r#"{"status":"ok","result":{"link":{"linkid":789,"title":"标题","text":"正文","share_url":"https://www.xiaoheihe.cn/app/bbs/link/789","user":{"username":"作者"},"userid":9},"comments":[],"total_floor_num":0}}"#.to_string()));
+    let h = tmp_home("rc_same", false);
+    let out = tmp_home("rc_same_out", false);
+    let (code, stdout, _) = run_cli_out(&h, &out, &srv.base_url, &["read", "789", "--json"]);
+    assert_eq!(code, 0);
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let dir = v["dir"].as_str().unwrap();
+    let disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(std::path::Path::new(dir).join("post.json")).unwrap()).unwrap();
+    assert_eq!(disk["link_id"], v["link_id"]);
+    assert_eq!(disk["title"], v["title"]);
+    assert_eq!(disk["text"], v["text"]);
+    let (c2, human, _) = run_cli_out(&h, &out, &srv.base_url, &["read", "789"]);
+    assert_eq!(c2, 0);
+    assert!(human.contains("链接: https://www.xiaoheihe.cn/app/bbs/link/789"), "{}", human);
+    let _ = std::fs::remove_dir_all(&h);
+    let _ = std::fs::remove_dir_all(&out);
+}
