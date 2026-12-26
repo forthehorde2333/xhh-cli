@@ -8,7 +8,7 @@ use rsa::pkcs8::DecodePublicKey;
 use rsa::Pkcs1v15Encrypt;
 
 use crate::client::{envelope_result, Client, ClientError};
-use crate::cookie::{LOGIN_COOKIE_NAMES, clear_login, cookie_store_path, load_store, save_store, CookieJar};
+use crate::cookie::{atomic_write_private, LOGIN_COOKIE_NAMES, clear_login, cookie_store_path, load_store, save_store, CookieJar};
 
 pub const PHONE_RSA_PUBLIC_KEY_PEM: &str = "-----BEGIN PUBLIC KEY-----\nMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDZgjVwAiKTjZ55nG+mW6r3TSU4\nECvNYqDMIS/bhCj2QaH5GI/KZb2TBp+CBvUj9SLFnmJQ0kzHzHoGZCQ88VevCffF\n7JePGF9cmKQqotlfTKbV4oxV5iLz7JSG6b/Vg7AXtrTolNtWsa8HiB0tI0YClYaQ\nlOXm4UxLeSxQwSFETwIDAQAB\n-----END PUBLIC KEY-----";
 
@@ -49,14 +49,7 @@ pub fn pending_path(home: &Path) -> PathBuf {
 pub fn save_pending(home: &Path, v: &serde_json::Value) -> Result<(), String> {
     std::fs::create_dir_all(home).map_err(|e| format!("创建目录失败: {}", e))?;
     let text = serde_json::to_string_pretty(v).map_err(|e| e.to_string())?;
-    let p = pending_path(home);
-    std::fs::write(&p, text).map_err(|e| format!("写入登录临时状态失败: {}", e))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    atomic_write_private(&pending_path(home), &text, "登录临时状态")
 }
 
 pub fn load_pending(home: &Path) -> Option<serde_json::Value> {
@@ -213,7 +206,7 @@ pub fn merge_login_session_fresh(home: &Path, base_jar: &CookieJar, set_cookies:
     merged
 }
 
-pub async fn finalize_login_session(client: &Client, home: &Path, base_jar: &CookieJar, fallback_profile: &serde_json::Value) -> (CookieJar, serde_json::Value) {
+pub async fn finalize_login_session(client: &Client, home: &Path, base_jar: &CookieJar, fallback_profile: &serde_json::Value) -> Result<(CookieJar, serde_json::Value), ClientError> {
     let base = base_jar.clone();
     let fb = fallback_profile.clone();
     let c = Client::with_cookie_and_base_url(Some(base.to_header()), &client.base_url);
@@ -236,10 +229,8 @@ pub async fn finalize_login_session(client: &Client, home: &Path, base_jar: &Coo
         }
         Err(_) => (merge_login_session_fresh(home, &base, &[]), fb),
     };
-    if let Err(e) = save_store(home, &merged, None) {
-        eprintln!("警告：登录 cookie 写盘失败：{}", e);
-    }
-    (merged, res)
+    save_store(home, &merged, None).map_err(ClientError::from)?;
+    Ok((merged, res))
 }
 
 pub async fn sms_send(client: &Client, phone_raw: &str) -> Result<(), ClientError> {
@@ -271,7 +262,7 @@ pub async fn sms_verify(client: &Client, home: &Path, phone_raw: &str, code: &st
     let jar = build_login_cookie_base(&CookieJar::default(), pkey, &hbid);
     let profile = res.get("profile").cloned().unwrap_or(res.clone());
     // Persist and try restore_login best-effort
-    let (jar, profile) = finalize_login_session(client, home, &jar, &profile).await;
+    let (jar, profile) = finalize_login_session(client, home, &jar, &profile).await?;
     clear_pending(home);
     Ok((jar, profile))
 }

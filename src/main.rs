@@ -247,7 +247,18 @@ async fn run_login_qr(home: &std::path::Path, timeout_override: u64, json: bool)
             Ok(auth::QrPoll::Ok { pkey, profile }) => {
                 let hb_init = profile.get("heybox_id").map(|v| match v { serde_json::Value::String(s) => s.clone(), o => o.to_string() }).unwrap_or_default();
                 let base = auth::build_login_cookie_base(&xhh_cli::cookie::CookieJar::default(), &pkey, &hb_init);
-                let (jar, info) = auth::finalize_login_session(&client, home, &base, &profile).await;
+                let (jar, info) = match auth::finalize_login_session(&client, home, &base, &profile).await {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let msg = xhh_cli::cookie::redact_secrets(&e.to_string());
+                        if json {
+                            println!("{}", serde_json::json!({"ok": false, "error": msg, "exit_code": e.exit_code()}));
+                        } else {
+                            eprintln!("登录状态保存失败: {}", msg);
+                        }
+                        return ExitCode::from(e.exit_code() as u8);
+                    }
+                };
                 auth::clear_pending(home);
                 if jar.has_user_pkey() {
                     let nick = info.get("nickname").or_else(|| info.get("profile").and_then(|p| p.get("nickname"))).and_then(|n| n.as_str()).unwrap_or("未知");

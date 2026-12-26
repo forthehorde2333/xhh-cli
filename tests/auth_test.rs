@@ -182,3 +182,30 @@ fn extract_query_param_reads_app_from_qr_url() {
     assert_eq!(xhh_cli::auth::extract_query_param("https://api.xiaoheihe.cn/account/qr_login/?qr=abc", "app"), None);
 }
 
+#[tokio::test]
+async fn finalize_login_session_returns_err_when_save_store_fails() {
+    let srv = common::spawn_mock(|_, _| (200, vec![("Set-Cookie".to_string(), "user_pkey=PK_NEW_FROM_SRV; Path=/".to_string())], r#"{"status":"ok","result":{"nickname":"NewNick","heybox_id":"555"}}"#.to_string()));
+    let home = std::env::temp_dir().join(format!("xhh-fin-fail-{}-{}", std::process::id(), chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)));
+    std::fs::create_dir_all(home.join("bin/cookies.json")).unwrap();
+    xhh_cli::auth::save_pending(&home, &serde_json::json!({"kind":"qr"})).unwrap();
+    let client = xhh_cli::client::Client::with_cookie_and_base_url(None, &srv.base_url);
+    let base = CookieJar::parse("user_pkey=PK_BASE");
+    let r = xhh_cli::auth::finalize_login_session(&client, &home, &base, &serde_json::json!({})).await;
+    assert!(r.is_err(), "expected save_store failure to return Err");
+    assert!(xhh_cli::auth::load_pending(&home).is_some(), "pending must be kept on failure");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn save_pending_is_atomic_and_never_leaves_tmp_files() {
+    let home = std::env::temp_dir().join(format!("xhh-pend-atomic-{}-{}", std::process::id(), chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)));
+    std::fs::create_dir_all(&home).unwrap();
+    for i in 0..50 {
+        save_pending(&home, &serde_json::json!({"kind":"2fa","i":i,"cookies":"user_pkey=PK_SECRET"})).unwrap();
+        let loaded = xhh_cli::auth::load_pending(&home).unwrap();
+        assert_eq!(loaded["i"], i);
+    }
+    let leftovers: Vec<_> = std::fs::read_dir(&home).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.contains(".tmp")).collect();
+    assert!(leftovers.is_empty(), "leftover tmp files: {:?}", leftovers);
+    let _ = std::fs::remove_dir_all(&home);
+}
