@@ -8,13 +8,38 @@ fn strip_html_tags(s: &str, preserve_newlines: bool) -> String {
     let mut i = 0;
     while i < chars.len() {
         let ch = chars[i];
-        if ch == '<' {
-            in_tag = true;
+        if in_tag {
+            if ch == '>' {
+                in_tag = false;
+                if preserve_newlines {
+                    // 判断刚闭合的标签是否为换行标签
+                    let mut k = i;
+                    while k > 0 && chars[k] != '<' { k -= 1; }
+                    let tag: String = chars[k + 1..i].iter().collect();
+                    let t = tag.trim().to_ascii_lowercase();
+                    let is_break = t == "br" || t == "br/" || t.starts_with("br ") || t == "/p" || t.starts_with("/p ")
+                        || t == "/div" || t.starts_with("/div ") || t == "/li" || t.starts_with("/li ")
+                        || (t.starts_with("/h") && t.len() >= 3 && t.as_bytes()[2].is_ascii_digit() && (t.as_bytes()[2] as char) <= '6');
+                    if is_break && !out.ends_with('\n') { out.push('\n'); }
+                }
+            }
             i += 1;
             continue;
         }
-        if in_tag {
-            if ch == '>' { in_tag = false; }
+        if ch == '<' {
+            let next = chars.get(i + 1).copied();
+            let starts_tag = match next {
+                Some(c) => c.is_ascii_alphabetic() || c == '/' || c == '!' || c == '?',
+                None => false,
+            };
+            if starts_tag {
+                in_tag = true;
+                i += 1;
+                continue;
+            }
+            // 字面量 '<' 按普通字符处理
+            out.push('<');
+            last_was_space = false;
             i += 1;
             continue;
         }
@@ -69,11 +94,7 @@ pub fn strip_html_basic(s: &str) -> String {
 
 /// 保留段落换行的 HTML 转纯文本版本
 pub fn html_to_plain_text(s: &str) -> String {
-    let with_nl = s
-        .replace("<br>", "\n").replace("<br/>", "\n").replace("<br />", "\n")
-        .replace("</p>", "\n").replace("</div>", "\n").replace("</li>", "\n")
-        .replace("</h1>", "\n").replace("</h2>", "\n").replace("</h3>", "\n");
-    strip_html_tags(&with_nl, true)
+    strip_html_tags(s, true)
 }
 
 use serde::Serialize;
@@ -131,17 +152,40 @@ pub fn extract_html_images(html: &str) -> Vec<(String, Option<u32>, Option<u32>)
             let tag: String = chars[start..j].iter().collect();
             if tag.starts_with("img") && (tag.len() == 3 || tag.as_bytes()[3] == b' ' || tag.as_bytes()[3] == b'/') {
                 let attr = |name: &str| -> Option<String> {
-                    let needle = format!("{}=", name);
-                    let pos = tag.find(&needle)?;
-                    let rest = &tag[pos + needle.len()..];
-                    let mut cs = rest.chars();
-                    let first = cs.next()?;
-                    if first == '"' || first == '\'' {
-                        let end = rest[1..].find(first)? + 1;
-                        Some(rest[1..end].to_string())
-                    } else {
-                        Some(rest.chars().take_while(|c| !c.is_whitespace()).collect())
+                    let bytes = tag.as_bytes();
+                    let mut i = 0usize;
+                    while i < bytes.len() {
+                        // skip whitespace and self-closing slash
+                        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') { i += 1; }
+                        if i >= bytes.len() { break; }
+                        let ks = i;
+                        while i < bytes.len() && bytes[i] != b'=' && !bytes[i].is_ascii_whitespace() && bytes[i] != b'/' { i += 1; }
+                        let key = &tag[ks..i];
+                        while i < bytes.len() && bytes[i].is_ascii_whitespace() { i += 1; }
+                        if i >= bytes.len() || bytes[i] != b'=' {
+                            // attribute without value
+                            if key.eq_ignore_ascii_case(name) { return None; }
+                            continue;
+                        }
+                        i += 1;
+                        while i < bytes.len() && bytes[i].is_ascii_whitespace() { i += 1; }
+                        if i >= bytes.len() { break; }
+                        let val: String;
+                        if bytes[i] == b'"' || bytes[i] == b'\'' {
+                            let q = bytes[i];
+                            i += 1;
+                            let vs = i;
+                            while i < bytes.len() && bytes[i] != q { i += 1; }
+                            val = tag[vs..i].to_string();
+                            if i < bytes.len() { i += 1; }
+                        } else {
+                            let vs = i;
+                            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' { i += 1; }
+                            val = tag[vs..i].to_string();
+                        }
+                        if key.eq_ignore_ascii_case(name) { return Some(val); }
                     }
+                    None
                 };
                 if let Some(url) = attr("data-original").or_else(|| attr("src")) {
                     if url.starts_with("http") || url.starts_with("//") {
@@ -260,7 +304,20 @@ pub fn parse_post_content(link: &serde_json::Value, link_id: &str) -> PostConten
     } else { String::new() };
 
     let author = link.get("user").and_then(|u| u.get("username")).and_then(|v| v.as_str()).or_else(|| link.get("username").and_then(|v| v.as_str())).unwrap_or("").to_string();
-    let userid = link.get("userid").map(|v| match v { serde_json::Value::String(s) => s.clone(), serde_json::Value::Number(n) => n.to_string(), _ => String::new() }).or_else(|| link.get("user").and_then(|u| u.get("userid")).map(|v| v.to_string().trim_matches('"').to_string())).unwrap_or_default();
+    let id_of = |v: Option<&serde_json::Value>| -> String {
+        match v {
+            Some(serde_json::Value::String(s)) => s.trim().to_string(),
+            Some(serde_json::Value::Number(n)) => n.to_string(),
+            _ => String::new(),
+        }
+    };
+    let top_uid = id_of(link.get("userid"));
+    let userid = if !top_uid.is_empty() {
+        top_uid
+    } else {
+        let u = id_of(link.get("user").and_then(|u| u.get("userid")));
+        if !u.is_empty() { u } else { id_of(link.get("user").and_then(|u| u.get("user_id"))) }
+    };
     let share_url = link.get("share_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let view_num = link.get("view_num").and_then(|v| v.as_i64()).or_else(|| link.get("click").and_then(|v| v.as_i64())).unwrap_or(0);
     let comment_num = link.get("comment_num").and_then(|v| v.as_i64()).unwrap_or(0);
