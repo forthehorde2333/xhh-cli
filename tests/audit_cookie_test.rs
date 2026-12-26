@@ -194,3 +194,61 @@ async fn persist_cookies_does_not_overwrite_newer_disk_values_from_other_process
     assert_eq!(disk.get("x_xhh_tokenid"), Some("TOK_C"));
     let _ = std::fs::remove_dir_all(&home);
 }
+
+
+#[tokio::test]
+async fn corrupted_cookie_store_is_not_overwritten_by_set_cookie() {
+    let srv = spawn_mock(|_, _| (200, vec![("Set-Cookie".to_string(), "extra_risk=R2; Path=/".to_string())], r#"{"status":"ok","result":{}}"#.to_string()));
+    let home = tmp_home("corrupt");
+    save_store(&home, &CookieJar::parse("user_pkey=PK_KEEP; x_xhh_tokenid=RISK_OLD"), None).unwrap();
+    let store = home.join("bin").join("cookies.json");
+    std::fs::write(&store, "{broken json").unwrap();
+    let c = Client::with_cookie_and_base_url(Some("user_pkey=PK_KEEP".to_string()), &srv.base_url).with_persist(&home);
+    let _ = c.get_json_typed("/ping", &[]).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&store).unwrap(), "{broken json", "corrupt file was overwritten");
+    assert!(c.cookie_header().unwrap_or_default().contains("PK_KEEP"), "memory cookie lost pkey");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn save_store_prefers_user_pkey_over_stale_pkey_and_refuses_corrupt_overwrite() {
+    let home = tmp_home("prefer");
+    let jar = CookieJar::parse("user_pkey=NEW_PK; pkey=OLD_PK; heybox_id=123");
+    save_store(&home, &jar, None).unwrap();
+    let store = home.join("bin").join("cookies.json");
+    let val: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&store).unwrap()).unwrap();
+    assert_eq!(val["pkey"], "NEW_PK");
+    std::fs::write(&store, "{broken json").unwrap();
+    let err = save_store(&home, &jar, None).unwrap_err();
+    assert!(err.contains("损坏"), "unexpected err: {}", err);
+    assert_eq!(std::fs::read_to_string(&store).unwrap(), "{broken json");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn non_2xx_set_cookie_cannot_delete_user_pkey_but_can_update_risk_token() {
+    let srv = spawn_mock(|_, _| (403, vec![
+        ("Set-Cookie".to_string(), "user_pkey=; Path=/".to_string()),
+        ("Set-Cookie".to_string(), "x_xhh_tokenid=NEW_TOK; Path=/".to_string()),
+    ], r#"{"status":"failed","msg":"forbidden"}"#.to_string()));
+    let home = tmp_home("non2xx");
+    save_store(&home, &CookieJar::parse("user_pkey=PK_KEEP; heybox_id=111"), None).unwrap();
+    let c = Client::with_cookie_and_base_url(Some("user_pkey=PK_KEEP; heybox_id=111".to_string()), &srv.base_url).with_persist(&home);
+    assert!(c.get_json_typed("/ping", &[]).await.is_err());
+    let disk = load_store(&home);
+    assert_eq!(disk.get("user_pkey"), Some("PK_KEEP"), "non-2xx deleted user_pkey");
+    assert_eq!(disk.get("x_xhh_tokenid"), Some("NEW_TOK"));
+    assert!(c.cookie_header().unwrap_or_default().contains("PK_KEEP"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn save_store_meta_none_preserves_existing_ua() {
+    let home = tmp_home("ua");
+    let jar = CookieJar::parse("user_pkey=PK_UA");
+    save_store(&home, &jar, Some(&serde_json::json!({"ua": "CustomUA/1.0"}))).unwrap();
+    save_store(&home, &jar, None).unwrap();
+    let val: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(home.join("bin/cookies.json")).unwrap()).unwrap();
+    assert_eq!(val["ua"], "CustomUA/1.0");
+    let _ = std::fs::remove_dir_all(&home);
+}

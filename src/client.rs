@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::cookie::{load_store, redact_secrets, save_store, CookieJar};
+use crate::cookie::{redact_secrets, save_store, try_load_store, CookieJar};
 use crate::sign::generate_code;
 use md5::{Digest, Md5};
 
@@ -249,6 +249,8 @@ impl Client {
 
         let max_attempts = if method.eq_ignore_ascii_case("GET") { 2 } else { 1 };
         let mut last_err: Option<ClientError> = None;
+        let mut last_set_cookies: Vec<String> = Vec::new();
+        let mut last_success: Option<bool> = None;
 
         for attempt in 0..max_attempts {
             if attempt > 0 {
@@ -279,13 +281,15 @@ impl Client {
                     if method.eq_ignore_ascii_case("GET") && is_timeout {
                         continue;
                     }
+                    self.flush_last_set_cookies(&last_set_cookies, last_success);
                     return Err(last_err.unwrap());
                 }
             };
 
             let status = resp.status();
             let set_cookies: Vec<String> = resp.headers().get_all("set-cookie").iter().filter_map(|v| v.to_str().ok()).map(|s| s.to_string()).collect();
-            self.persist_cookies(&set_cookies);
+            last_set_cookies = set_cookies;
+            last_success = Some(status.is_success());
 
             let text = match resp.text().await {
                 Ok(t) => t,
@@ -295,6 +299,7 @@ impl Client {
                     if method.eq_ignore_ascii_case("GET") && is_timeout {
                         continue;
                     }
+                    self.flush_last_set_cookies(&last_set_cookies, last_success);
                     return Err(last_err.unwrap());
                 }
             };
@@ -310,16 +315,19 @@ impl Client {
                     )));
                     let code = status.as_u16();
                     if code == 429 {
+                        self.flush_last_set_cookies(&last_set_cookies, last_success);
                         return Err(ClientError::RateLimited("触发频率限制 HTTP 429，请冷却 3–10 分钟后再试，切勿立即重试".to_string()));
                     }
                     if method.eq_ignore_ascii_case("GET") && matches!(code, 502..=504) {
                         continue;
                     }
+                    self.flush_last_set_cookies(&last_set_cookies, last_success);
                     return Err(last_err.unwrap());
                 }
             };
 
             if parsed.get("status").and_then(|v| v.as_str()) == Some("show_captcha") {
+                self.flush_last_set_cookies(&last_set_cookies, last_success);
                 return Err(ClientError::CaptchaRequired(
                     "触发验证码风控（x_xhh_tokenid 缺失或失效），请运行 xhh-cli login token 或重新登录".to_string(),
                 ));
@@ -329,6 +337,7 @@ impl Client {
             let freq_hit = is_freq_text(msg_str);
             if status.as_u16() == 429 || freq_hit {
                 let clean = if freq_hit { format!("触发频率限制：{}", msg_str) } else { format!("触发频率限制 HTTP 429（{}），请冷却 3–10 分钟后再试", msg_str) };
+                self.flush_last_set_cookies(&last_set_cookies, last_success);
                 return Err(ClientError::RateLimited(crate::cookie::redact_secrets(&clean)));
             }
             if !status.is_success() {
@@ -337,20 +346,33 @@ impl Client {
                 if method.eq_ignore_ascii_case("GET") && matches!(status.as_u16(), 502..=504) {
                     continue;
                 }
+                self.flush_last_set_cookies(&last_set_cookies, last_success);
                 return Err(last_err.unwrap());
             }
-            return Ok((parsed, set_cookies));
+            self.persist_cookies(&last_set_cookies, status.is_success());
+            return Ok((parsed, last_set_cookies));
         }
 
+        self.flush_last_set_cookies(&last_set_cookies, last_success);
         Err(last_err.unwrap_or_else(|| ClientError::Network("未知网络错误".to_string())))
     }
 
-    fn persist_cookies(&self, set_cookies: &[String]) {
+    fn flush_last_set_cookies(&self, set_cookies: &[String], is_success: Option<bool>) {
+        if set_cookies.is_empty() {
+            return;
+        }
+        self.persist_cookies(set_cookies, is_success.unwrap_or(false));
+    }
+
+    fn persist_cookies(&self, set_cookies: &[String], is_success: bool) {
         if set_cookies.is_empty() {
             return;
         }
         let mut jar = if let Some(ref home) = self.persist_home {
-            load_store(home)
+            match try_load_store(home) {
+                Ok(j) => j,
+                Err(_) => return,
+            }
         } else {
             match self.cookie_header() {
                 Some(h) => CookieJar::parse(&h),
@@ -358,11 +380,25 @@ impl Client {
             }
         };
         for sc in set_cookies {
+            let name = sc.split(';').next().and_then(|p| p.split_once('=')).map(|(k, _)| k.trim()).unwrap_or("");
+            let empty_value = sc.split(';').next().and_then(|p| p.split_once('=')).map(|(_, v)| v.trim().is_empty()).unwrap_or(false);
+            let is_login_key = name == "user_pkey" || name == "pkey";
+            if !is_success && is_login_key && empty_value {
+                continue;
+            }
             jar.absorb_set_cookie(sc);
         }
         if let Some(ref home) = self.persist_home {
             let _ = save_store(home, &jar, None);
         }
+        let hdr = jar.to_header();
+        if let Ok(mut guard) = self.cookie_inner.lock() {
+            *guard = if hdr.is_empty() { None } else { Some(hdr) };
+        }
+    }
+
+    pub fn refresh_cookie_from_home(&self, home: &Path) {
+        let jar = try_load_store(home).unwrap_or_default();
         let hdr = jar.to_header();
         if let Ok(mut guard) = self.cookie_inner.lock() {
             *guard = if hdr.is_empty() { None } else { Some(hdr) };
