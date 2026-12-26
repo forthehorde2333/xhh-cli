@@ -468,3 +468,48 @@ mod throttle_test {
 
 }
 
+mod throttle_cr3_fix {
+    #![allow(dead_code)]
+    use xhh_cli::throttle::*;
+
+    #[test]
+    fn compute_next_slot_single_call_and_serialization() {
+        let t0 = std::time::Instant::now();
+        let (n1, w1) = compute_next_slot(None, t0, 1000);
+        assert_eq!(w1, 0);
+        assert_eq!(n1, t0 + std::time::Duration::from_millis(1000));
+        let (n2, w2) = compute_next_slot(Some(n1), t0, 1000);
+        assert_eq!(w2, 1000);
+        let (_, w3) = compute_next_slot(Some(n2), t0, 1000);
+        assert_eq!(w3, 2000);
+    }
+
+    #[test]
+    fn check_write_cooldown_full_range_and_i64_max() {
+        let ep = "/bbs/app/link/favour";
+        // 选代表性 secs 做全量 remaining 遍历（-5..=86405），覆盖 1..=86400 拦截与 >86400 放行边界
+        for secs in [1u64, 2, 8, 60, 3600, 86399, 86400] {
+            let mut st = RateState::default();
+            record_write_sent_to(&mut st, ep, 1_000_000, secs);
+            let deadline = 1_000_000 + secs as i64;
+            for remaining in -5i64..=86405 {
+                let at = deadline - remaining;
+                let ok = check_write_cooldown(&st, ep, at).is_ok();
+                assert_eq!(ok, remaining <= 0 || remaining > 86400, "secs={} remaining={}", secs, remaining);
+            }
+        }
+        // 全部 secs 的边界点：now+secs-1 拦截、now+secs 放行
+        for secs in 1u64..=86400 {
+            let mut st = RateState::default();
+            record_write_sent_to(&mut st, ep, 1_000_000, secs);
+            assert!(check_write_cooldown(&st, ep, 1_000_000 + secs as i64 - 1).is_err(), "secs={} should block at deadline-1", secs);
+            assert!(check_write_cooldown(&st, ep, 1_000_000 + secs as i64).is_ok(), "secs={} should allow at deadline", secs);
+        }
+        let mut st = RateState::default();
+        record_write_sent_to(&mut st, ep, i64::MAX - 1, 86400);
+        assert!(check_write_cooldown(&st, ep, i64::MAX - 1).is_err());
+        // i64::MAX 附近不溢出 panic
+        let _ = check_write_cooldown(&st, ep, i64::MAX);
+        record_write_sent_to(&mut st, ep, i64::MAX, 86400);
+    }
+}

@@ -233,7 +233,7 @@ mod md_fence_property_test {
         #[allow(dead_code)]
         #[allow(unused_imports)]
     use std::path::Path;
-    use xhh_cli::md_post::{fence_line, render_markdown, validate_markdown_image_urls};
+    use xhh_cli::md_post::{render_markdown, validate_markdown_image_urls};
 
     struct XorShift(u64);
     impl XorShift {
@@ -253,7 +253,7 @@ mod md_fence_property_test {
     #[test]
     fn fenced_images_never_render_and_outside_unsupported_protocol_rejected() {
         // 每个 token 单独一行：围栏标记在行首，模型与实现一致
-        let tokens = [FENCE_TICKS, FENCE_TILDES, "```rust", "![x](foo://bar)", "![x](a.png)", "`code`", "text"];
+        let tokens = [FENCE_TICKS, FENCE_TILDES, "```rust", "  ```", "````", "![x](foo://bar)", "![x](a.png)", "`code`", "`x` ![y](foo://bar)", "text", ""];
         let mut rng = XorShift(0x1234_5678_9abc_def1);
         for _ in 0..200 {
             let n = (rng.next() % 8 + 1) as usize;
@@ -266,7 +266,9 @@ mod md_fence_property_test {
             let mut a_png_outside = false;
             let mut unsupported_outside = false;
             for line in doc.lines() {
-                if fence_line(line) {
+                let trimmed = line.trim_start();
+                let is_fence = trimmed.starts_with("```") || trimmed.starts_with("~~~");
+                if is_fence {
                     in_fence = !in_fence;
                     continue;
                 }

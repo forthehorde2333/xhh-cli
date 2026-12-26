@@ -595,14 +595,7 @@ fn main() -> ExitCode {
                     return write_json_err(&format!("--with-comments 仅支持 --type link（帖子搜索），当前类型为 {}", search_type), 2, json, "");
                 }
                 match api::search(&client, &q, &search_type, limit, offset, &sort_filter, &time_range).await {
-                    Err(e) => {
-                        if json {
-                            println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()}));
-                        } else {
-                            eprintln!("接口/网络错误: {}", e);
-                        }
-                        ExitCode::from(e.exit_code() as u8)
-                    }
+                    Err(e) => client_err_exit(e, json),
                     Ok(mut r) => {
                         let code = xhh_cli::cli::search_exit_code(r.total);
                         if code != 0 {
@@ -735,7 +728,7 @@ fn main() -> ExitCode {
                 } else {
                     println!("[dir] {}", dir.display());
                     println!("标题: {}", pc.title);
-                    println!("作者: {} | link_id: {} | 类型: {} | 阅读 {} · 评 {} · 赞 {} | 发布时间: {}", pc.author, pc.link_id, pc.kind, pc.view_num, pc.comment_num, pc.like_num, pc.create_at);
+                    println!("作者: {} (userid: {}) | link_id: {} | 类型: {} | 图片 {} 张 | 阅读 {} · 评 {} · 赞 {} | 发布时间: {}", pc.author, pc.userid, pc.link_id, pc.kind, pc.images.len(), pc.view_num, pc.comment_num, pc.like_num, pc.create_at);
                     if !pc.share_url.is_empty() { println!("链接: {}", pc.share_url); }
                     if !pc.text.is_empty() { println!("正文:\n{}", pc.text); }
                     for im in &pc.images { println!("图片: {}", im.url); }
@@ -757,14 +750,7 @@ fn main() -> ExitCode {
             Command::Comments { link_id, page, limit, sort, json } => {
                 let client = Client::with_local_cookie_header(&home_path());
                 match api::comments(&client, &link_id, page, limit, &sort).await {
-                    Err(e) => {
-                        if json {
-                            println!("{}", serde_json::json!({"ok":false,"msg":e.to_string(),"exit_code":e.exit_code()}));
-                        } else {
-                            eprintln!("接口/网络错误: {}", e);
-                        }
-                        ExitCode::from(e.exit_code() as u8)
-                    }
+                    Err(e) => client_err_exit(e, json),
                     Ok(r) => {
                         let dir = store::save_comments(&r);
                         match dir {
@@ -1054,7 +1040,10 @@ async fn run_post_cmd(cmd: &Command) -> ExitCode {
         // 外链转存
         let mut external_map: Vec<(String, String)> = Vec::new();
         if rehost_external {
-            for url in &rendered.external_images {
+            for (i, url) in rendered.external_images.iter().enumerate() {
+                if i > 0 && !is_loopback {
+                    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                }
                 match w::rehost_external_image(&client, url).await {
                     Ok(new_url) => external_map.push((url.clone(), new_url)),
                     Err(e) => return upload_err_exit(e, json, "外链图片转存失败（未发帖）: "),

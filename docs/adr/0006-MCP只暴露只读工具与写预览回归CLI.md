@@ -1,6 +1,6 @@
 # ADR 0006：MCP 只暴露只读工具，写预览回归 CLI
 
-- Status: Accepted
+- Status: Accepted（取代 ADR 0004 第 1 条「MCP 暴露写预览工具」；「MCP 绝不实发写操作」与风控规范继续有效）
 - Date: 2026-12-26
 
 ## 背景

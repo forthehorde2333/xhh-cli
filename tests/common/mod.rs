@@ -155,7 +155,7 @@ fn http_reason(code: u16) -> &'static str {
         502 => "Bad Gateway",
         503 => "Service Unavailable",
         504 => "Gateway Timeout",
-        _ => "OK",
+        _ => "Status",
     }
 }
 
@@ -180,6 +180,12 @@ impl TempHome {
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         Self { path: p }
+    }
+    pub fn with_cookie(tag: &str, cookie: &str) -> Self {
+        let th = Self::new(tag);
+        std::fs::create_dir_all(th.path.join("bin")).unwrap();
+        std::fs::write(th.path.join("bin/cookies.json"), cookie).unwrap();
+        th
     }
     pub fn home(&self) -> &Path {
         &self.path

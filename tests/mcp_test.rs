@@ -12,7 +12,23 @@ fn tmp_home(tag: &str) -> common::TempHome {
     th
 }
 
-fn spawn_mcp(home: &PathBuf, base_url: &str, extra_args: &[&str]) -> (std::process::Child, std::process::ChildStdin, BufReader<std::process::ChildStdout>) {
+pub struct ChildGuard(std::process::Child);
+
+impl std::ops::Deref for ChildGuard {
+    type Target = std::process::Child;
+    fn deref(&self) -> &std::process::Child { &self.0 }
+}
+impl std::ops::DerefMut for ChildGuard {
+    fn deref_mut(&mut self) -> &mut std::process::Child { &mut self.0 }
+}
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn spawn_mcp(home: &PathBuf, base_url: &str, extra_args: &[&str]) -> (ChildGuard, std::process::ChildStdin, BufReader<std::process::ChildStdout>) {
     let mut args = vec!["mcp"];
     args.extend_from_slice(extra_args);
     let mut child = Command::new(env!("CARGO_BIN_EXE_xhh-cli"))
@@ -20,7 +36,7 @@ fn spawn_mcp(home: &PathBuf, base_url: &str, extra_args: &[&str]) -> (std::proce
         .args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let stdin = child.stdin.take().unwrap();
     let stdout = BufReader::new(child.stdout.take().unwrap());
-    (child, stdin, stdout)
+    (ChildGuard(child), stdin, stdout)
 }
 fn send_line(stdin: &mut std::process::ChildStdin, line: &str) {
     stdin.write_all(line.as_bytes()).unwrap(); stdin.write_all(b"\n").unwrap(); stdin.flush().unwrap();

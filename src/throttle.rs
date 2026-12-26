@@ -72,7 +72,7 @@ pub fn check_write_cooldown(state: &RateState, endpoint: &str, now: i64) -> Resu
         return Ok(());
     }
     let deadline = if endpoint == "/bbs/app/api/link/post" { state.next_write_post_ts } else { state.next_write_ts };
-    if deadline <= now || deadline > now + 86400 {
+    if deadline <= now || deadline > now.saturating_add(86400) {
         return Ok(());
     }
     Err(deadline - now)

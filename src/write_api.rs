@@ -156,11 +156,13 @@ pub fn image_dimensions(bytes: &[u8]) -> (u32, u32) {
                 return (w, h);
             }
             b"VP8 " => {
-                let w = u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3fff;
-                let h = u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3fff;
-                return (w as u32, h as u32);
+                if bytes.len() >= 30 && bytes[23] == 0x9d && bytes[24] == 0x01 && bytes[25] == 0x2a {
+                    let w = u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3fff;
+                    let h = u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3fff;
+                    return (w as u32, h as u32);
+                }
             }
-            b"VP8L" if bytes.len() >= 25 => {
+            b"VP8L" if bytes.len() >= 25 && bytes[20] == 0x2f => {
                 let b0 = bytes[21] as u32;
                 let b1 = bytes[22] as u32;
                 let b2 = bytes[23] as u32;
@@ -314,11 +316,11 @@ pub async fn upload_one_with_data(client: &Client, path: &Path, bytes: &[u8], mi
             .header("Authorization", auth)
             .header("x-cos-security-token", &token)
             .body(bytes.to_vec())
-            .send().await.map_err(|e| UploadError::Local(format!("COS PUT 网络失败: {}", crate::cookie::redact_secrets(&e.to_string()))))?;
+            .send().await.map_err(|e| UploadError::Client(ClientError::Network(format!("COS PUT 网络失败: {}", crate::cookie::redact_secrets(&e.to_string())))))?;
         if !resp.status().is_success() {
             let code = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
-            return Err(UploadError::Local(format!("COS PUT 失败 HTTP {}: {}", code, crate::cookie::redact_secrets(&body.chars().take(200).collect::<String>()))));
+            return Err(UploadError::Client(ClientError::Network(format!("COS PUT 失败 HTTP {}: {}", code, crate::cookie::redact_secrets(&body.chars().take(200).collect::<String>())))));
         }
     }
 
@@ -329,7 +331,7 @@ pub async fn upload_one_with_data(client: &Client, path: &Path, bytes: &[u8], mi
     let cb = client.post_form(ENDPOINT_UPLOAD_CALLBACK, &[], &cb_form).await.map_err(UploadError::Client)?;
     cb.get("preview_urls").and_then(|v| v.as_array()).and_then(|a| a.first()).and_then(|v| v.as_str())
         .map(|s| s.to_string())
-        .ok_or_else(|| UploadError::Local("upload_callback 未返回 preview_urls[0]".to_string()))
+        .ok_or_else(|| UploadError::Client(ClientError::Business("upload_callback 未返回 preview_urls[0]".to_string())))
 }
 
 fn url_host(base: &str) -> String {

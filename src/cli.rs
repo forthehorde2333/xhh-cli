@@ -198,8 +198,8 @@ fn parse_interact_args(args: &[String]) -> Result<Command, ArgError> {
     while i < args.len() {
         match args[i].as_str() {
             "--text" if cmd_name == "comment" => { i += 1; text = Some(args.get(i).ok_or_else(|| err("--text 缺少参数值"))?.clone()); }
-            "--reply" if cmd_name == "comment" => { i += 1; reply = Some(args.get(i).ok_or_else(|| err("--reply 缺少参数值"))?.clone()); }
-            "--root" if cmd_name == "comment" => { i += 1; root = Some(args.get(i).ok_or_else(|| err("--root 缺少参数值"))?.clone()); }
+            "--reply" if cmd_name == "comment" => { i += 1; reply = Some(args.get(i).filter(|v| !v.starts_with("--")).ok_or_else(|| err("--reply 缺少参数值"))?.clone()); }
+            "--root" if cmd_name == "comment" => { i += 1; root = Some(args.get(i).filter(|v| !v.starts_with("--")).ok_or_else(|| err("--root 缺少参数值"))?.clone()); }
             "--img" if cmd_name == "comment" => { i += 1; imgs.push(args.get(i).filter(|v| !v.starts_with("--")).ok_or_else(|| err("--img 缺少参数值"))?.clone()); }
             "--folder" if cmd_name == "fav" => { i += 1; folder = Some(args.get(i).filter(|v| !v.starts_with("--")).ok_or_else(|| err("--folder 缺少参数值"))?.clone()); }
             "--link" if cmd_name == "like-comment" => { i += 1; link = Some(args.get(i).filter(|v| !v.starts_with("--")).ok_or_else(|| err("--link 缺少参数值"))?.clone()); }
