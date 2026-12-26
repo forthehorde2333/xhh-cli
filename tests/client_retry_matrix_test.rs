@@ -136,7 +136,7 @@ async fn post_write_never_retries_on_5xx_or_connection_error() {
 }
 
 #[test]
-fn high_risk_read_throttle_interval_is_at_least_1000ms() {
+fn min_interval_for_endpoint_constants_match_contract() {
     use xhh_cli::throttle::min_interval_for_endpoint;
     assert!(min_interval_for_endpoint("/bbs/app/link/tree") >= 1000);
     assert!(min_interval_for_endpoint("/bbs/app/api/general/search/v1") >= 1000);

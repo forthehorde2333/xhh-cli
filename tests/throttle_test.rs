@@ -107,3 +107,60 @@ async fn http_429_and_freq_text_and_500_no_retry_503_retry_and_500_captcha() {
     assert!(matches!(r, Err(ClientError::CaptchaRequired(_))));
     assert_eq!(srv.call_count(), 1);
 }
+
+#[test]
+fn compute_next_slot_serializes_concurrent_arrivals() {
+    let t0 = std::time::Instant::now();
+    let (n1, w1) = compute_next_slot(None, t0, 1000);
+    assert_eq!(w1, 0);
+    assert_eq!(n1, t0 + std::time::Duration::from_millis(1000));
+    let (n2, w2) = compute_next_slot(Some(n1), t0, 1000);
+    assert_eq!(w2, 1000);
+    assert_eq!(n2, t0 + std::time::Duration::from_millis(2000));
+    let (n3, w3) = compute_next_slot(Some(n2), t0, 1000);
+    assert_eq!(w3, 2000);
+    assert_eq!(n3, t0 + std::time::Duration::from_millis(3000));
+    let (_n4, w4) = compute_next_slot(Some(n3), t0 + std::time::Duration::from_millis(5000), 1000);
+    assert_eq!(w4, 0);
+}
+
+#[test]
+fn link_tree_trailing_slash_is_high_risk() {
+    assert_eq!(min_interval_for_endpoint("/bbs/app/link/tree/"), 1000);
+    assert_eq!(min_interval_for_endpoint("/bbs/app/link/tree"), 1000);
+}
+
+#[test]
+fn write_interval_secs_clamps_to_24h_and_never_overflows() {
+    assert_eq!(write_interval_secs(Some("1")), 2);
+    assert_eq!(write_interval_secs(Some("86401")), 86400);
+    assert_eq!(write_interval_secs(Some("100000")), 86400);
+    assert_eq!(write_interval_secs(Some("18446744073709551615")), 86400);
+    for raw in ["86400", "18446744073709551615"] {
+        let iv = write_interval_secs(Some(raw));
+        let mut st = RateState::default();
+        let ep = "/bbs/app/link/favour";
+        record_write_sent_to(&mut st, ep, 1_000_000, iv);
+        assert!(check_write_cooldown(&st, ep, 1_000_000).is_err());
+    }
+}
+
+#[test]
+fn concurrent_save_rate_state_same_process_no_tmp_collision() {
+    let home = std::env::temp_dir().join(format!("xhh-rate-conc-{}-{}", std::process::id(), chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)));
+    std::fs::create_dir_all(&home).unwrap();
+    std::thread::scope(|scope| {
+        for t in 0..16 {
+            let h = home.clone();
+            scope.spawn(move || {
+                for i in 0..50 {
+                    let st = RateState { next_write_ts: (t * 100 + i) as i64, next_write_post_ts: t as i64 };
+                    save_rate_state(&h, &st).unwrap();
+                }
+            });
+        }
+    });
+    let entries: Vec<_> = std::fs::read_dir(home.join("bin")).unwrap().filter_map(|e| e.ok()).collect();
+    assert_eq!(entries.len(), 1, "leftover files: {:?}", entries.iter().map(|e| e.file_name()).collect::<Vec<_>>());
+    let _ = std::fs::remove_dir_all(&home);
+}
